@@ -1,0 +1,134 @@
+using TempFolderManager.Forms;
+using TempFolderManager.Services;
+
+namespace TempFolderManager.Diagnostics;
+
+/// <summary>
+/// 布局自检：实际实例化各页面，测量内容高度与可视高度，确认「内容超出时能滚动」且「不出现横向滚动条」。
+/// 这是纯测量，不执行任何删除操作。
+/// </summary>
+internal static class LayoutTest
+{
+    public static int Run()
+    {
+        // 布局测量必须在 STA 线程且已初始化 WinForms 的环境下进行
+        ApplicationConfiguration.Initialize();
+        Application.SetDefaultFont(UI.Theme.BaseFont);
+
+        var failed = 0;
+
+        // 设置页：内容明显超过默认窗口高度，必须能纵向滚动
+        var settings = new SettingsForm { Size = new Size(832, 630) };
+        settings.CreateControl();
+        ForceLayout(settings);
+
+        var contentH = ContentHeight(settings);
+        var viewH = settings.ClientSize.Height - settings.Padding.Vertical;
+
+        // 判定依据：内容区实际分配高度必须接近其所需高度（未被容器压缩到可视区内），
+        // 且超出可视区时纵向滚动必须可用。允许少量误差（内边距计入方式差异）。
+        var needed = NeededHeight(settings);
+        var notCompressed = contentH >= viewH && contentH >= needed * 0.9;
+        var canScrollY = settings.AutoScroll && contentH > viewH;
+        var canScrollX = settings.HorizontalScroll.Visible;
+
+        Console.WriteLine($"[设置页] 内容实际高度={contentH}，所需高度={needed}，可视高度={viewH}");
+        Console.WriteLine($"[设置页] 未被压缩={notCompressed}，纵向可滚动={canScrollY}，横向滚动条={canScrollX}");
+        if (!notCompressed)
+        {
+            Console.WriteLine("  ✗ 内容区被容器压缩，超出部分被裁掉且无法滚动");
+            failed++;
+        }
+
+        if (!canScrollY)
+        {
+            Console.WriteLine("  ✗ 内容超出但无法纵向滚动");
+            failed++;
+        }
+
+        if (canScrollX)
+        {
+            Console.WriteLine("  ✗ 出现了不必要的横向滚动条");
+            failed++;
+        }
+
+        // 窄窗口下文字必须重新换行（内容高度应变大），且不应出现横向滚动条
+        settings.Size = new Size(560, 630);
+        ForceLayout(settings);
+        var narrowH = ContentHeight(settings);
+        Console.WriteLine($"[设置页-窄窗口] 横向滚动条={settings.HorizontalScroll.Visible}，内容高度={narrowH}");
+        if (settings.HorizontalScroll.Visible)
+        {
+            Console.WriteLine("  ✗ 窄窗口下出现横向滚动条");
+            failed++;
+        }
+
+        if (narrowH <= contentH)
+        {
+            Console.WriteLine("  ✗ 窄窗口下文字未重新换行（内容高度未增加）");
+            failed++;
+        }
+
+        // 管理页：列表应随窗口伸缩，不应出现横向滚动条
+        var manager = new FolderManagerForm { Size = new Size(832, 630) };
+        manager.CreateControl();
+        ForceLayout(manager);
+        Console.WriteLine($"[管理页] 横向滚动条={manager.HorizontalScroll.Visible}");
+        if (manager.HorizontalScroll.Visible)
+        {
+            Console.WriteLine("  ✗ 管理页出现横向滚动条");
+            failed++;
+        }
+
+        Console.WriteLine();
+        Console.WriteLine(failed == 0 ? "布局自检：全部通过" : $"布局自检：{failed} 项未通过");
+        return failed == 0 ? 0 : 1;
+    }
+
+    /// <summary>强制走完布局流程，让 AutoSize 容器算出真实高度。</summary>
+    private static void ForceLayout(Control c)
+    {
+        c.PerformLayout();
+        foreach (Control child in c.Controls)
+        {
+            ForceLayout(child);
+        }
+
+        c.PerformLayout();
+    }
+
+    /// <summary>内容区实际分配到的高度（不是 PreferredSize）。</summary>
+    private static int ContentHeight(Control c)
+    {
+        var max = 0;
+        foreach (Control child in c.Controls)
+        {
+            max = Math.Max(max, child.Height + child.Top);
+        }
+
+        return max;
+    }
+
+    /// <summary>内容区按当前宽度完整排布所需的真实高度（递归累加，含内边距与外边距）。</summary>
+    private static int NeededHeight(Control c)
+    {
+        var total = c.Padding.Vertical;
+        foreach (Control child in c.Controls)
+        {
+            var h = child.AutoSize
+                ? Math.Max(child.Height, MeasureNeeded(child))
+                : child.Height;
+            total += h + child.Margin.Vertical;
+        }
+
+        return total;
+    }
+
+    private static int MeasureNeeded(Control c)
+    {
+        // 让控件按当前宽度重新计算一次期望尺寸
+        var w = c.Width > 0 ? c.Width : c.PreferredSize.Width;
+        var size = c.GetPreferredSize(new Size(w, 0));
+        return size.Height;
+    }
+}

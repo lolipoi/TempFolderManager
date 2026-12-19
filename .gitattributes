@@ -1,0 +1,13 @@
+# 统一换行符处理
+* text=auto
+
+# 二进制文件
+*.ico binary
+*.png binary
+*.exe binary
+*.dll binary
+
+# Windows 工程文件保持 CRLF
+*.sln text eol=crlf
+*.csproj text eol=crlf
+*.manifest text eol=crlf

@@ -1,0 +1,14 @@
+# 构建产物
+bin/
+obj/
+dist/
+*.user
+*.suo
+.vs/
+
+# 图标生成器的本地输出（README 用到的预览图另存于 docs/images/）
+Tools/IconGenerator/out/
+
+# 本地工具目录与日志
+.workbuddy/
+*.log
