@@ -136,24 +136,36 @@ internal static class LayoutTest
             failed++;
         }
 
-        // 管理页支持多选、勾选列与全选按钮
+        // 管理页支持多选、自绘勾选列与全选按钮
         var grid = manager.GridView;
         var pickCol = grid.Columns["Pick"];
         var supportMulti = grid.MultiSelect
                            && grid.SelectionMode == DataGridViewSelectionMode.FullRowSelect
                            && pickCol is DataGridViewCheckBoxColumn
-                           && pickCol.ReadOnly == false;
-        Console.WriteLine($"[管理页] 多选={grid.MultiSelect}，选中模式={grid.SelectionMode}，勾选列={(pickCol is DataGridViewCheckBoxColumn)}");
+                           && pickCol.Width >= 48
+                           && grid.RowTemplate.Height >= 36;
+        Console.WriteLine($"[管理页] 多选={grid.MultiSelect}，选中模式={grid.SelectionMode}，勾选列宽={pickCol?.Width}，行高={grid.RowTemplate.Height}");
         if (!supportMulti)
         {
-            Console.WriteLine("  ✗ 管理页未正确启用多选 / 勾选列");
+            Console.WriteLine("  ✗ 管理页未正确启用多选 / 勾选列，或勾选框尺寸不足");
             failed++;
         }
 
-        // 用两条临时行验证「全选 / 取消全选」（只改内存中的行，不写入任何数据）
+        // 用两条临时行验证「点击勾选 / 全选 / 取消全选」（只改内存中的行，不写入任何数据）
         grid.Rows.Clear();
         grid.Rows.Add(false, "测试项A", @"C:\temp\a", "2026-12-20 10:00", "2026-12-21 10:00", "约 1 天后", "有效", "");
         grid.Rows.Add(false, "测试项B", @"C:\temp\b", "2026-12-20 10:05", "2026-12-22 10:05", "约 2 天后", "有效", "");
+        manager.ToggleCheckAt(0);
+        var singleToggleOk = manager.CheckedCount() == 1;
+        manager.ToggleCheckAt(0);
+        var singleUntoggleOk = manager.CheckedCount() == 0;
+        Console.WriteLine($"[管理页] 点击单行勾选={singleToggleOk && singleUntoggleOk}");
+        if (!singleToggleOk || !singleUntoggleOk)
+        {
+            Console.WriteLine("  ✗ 单行勾选 / 取消勾选未生效");
+            failed++;
+        }
+
         manager.ToggleSelectAll();
         var checkedAfterSelectAll = manager.CheckedCount();
         var allChecked = checkedAfterSelectAll == 2;

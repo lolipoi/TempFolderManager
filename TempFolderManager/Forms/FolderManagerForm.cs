@@ -1,3 +1,4 @@
+using System.Drawing.Drawing2D;
 using TempFolderManager.Models;
 using TempFolderManager.Services;
 using TempFolderManager.UI;
@@ -17,6 +18,9 @@ public sealed class FolderManagerForm : UserControl
     private bool _busy;
     private bool _reloading;
     private bool _togglingChecks;
+    private int _hoverPickRow = -1;
+    private const int CheckBoxSize = 22;
+    private const int CheckBoxRadius = 6;
 
     /// <summary>供布局自检读取控件状态。</summary>
     internal DataGridView GridView => _grid;
@@ -37,6 +41,95 @@ public sealed class FolderManagerForm : UserControl
         }
 
         return count;
+    }
+
+    /// <summary>切换指定行的勾选状态（自绘复选框的点击 / 空格键入口）。</summary>
+    internal void ToggleCheckAt(int rowIndex)
+    {
+        if (rowIndex < 0 || rowIndex >= _grid.Rows.Count)
+        {
+            return;
+        }
+
+        var cell = _grid.Rows[rowIndex].Cells["Pick"];
+        cell.Value = cell.Value is not true;
+        _grid.InvalidateCell(cell);
+        UpdateSelectionInfo();
+    }
+
+    private void InvalidatePickCell(int rowIndex)
+    {
+        if (rowIndex >= 0 && rowIndex < _grid.Rows.Count)
+        {
+            _grid.InvalidateCell(_grid.Rows[rowIndex].Cells["Pick"]);
+        }
+    }
+
+    /// <summary>自绘勾选列：22px 圆角方框，选中为主题色填充 + 白色对勾，悬停有反馈。</summary>
+    private void Grid_CellPainting(object? sender, DataGridViewCellPaintingEventArgs e)
+    {
+        if (e.RowIndex < 0 || e.ColumnIndex < 0)
+        {
+            return;
+        }
+
+        if (!string.Equals(_grid.Columns[e.ColumnIndex].Name, "Pick", StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        e.PaintBackground(e.ClipBounds, true);
+        e.Paint(e.ClipBounds, DataGridViewPaintParts.Border);
+
+        var isChecked = e.Value is true;
+        var hovered = e.RowIndex == _hoverPickRow && !_busy;
+        var x = e.CellBounds.X + (e.CellBounds.Width - CheckBoxSize) / 2;
+        var y = e.CellBounds.Y + (e.CellBounds.Height - CheckBoxSize) / 2;
+        var rect = new Rectangle(x, y, CheckBoxSize, CheckBoxSize);
+
+        if (e.Graphics is not { } g)
+        {
+            e.Handled = true;
+            return;
+        }
+
+        var oldMode = g.SmoothingMode;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+
+        using (var path = Theme.MakeRoundedRect(rect, CheckBoxRadius))
+        {
+            if (isChecked)
+            {
+                using var fill = new SolidBrush(hovered ? ControlPaint.Light(Theme.Accent, 0.12f) : Theme.Accent);
+                g.FillPath(fill, path);
+                using var border = new Pen(Theme.Accent, hovered ? 2.2f : 1.4f);
+                g.DrawPath(border, path);
+
+                using var tick = new Pen(Color.White, 2.4f)
+                {
+                    StartCap = LineCap.Round,
+                    EndCap = LineCap.Round,
+                    LineJoin = LineJoin.Round
+                };
+                var cy = rect.Y + rect.Height / 2f;
+                g.DrawLines(tick, new[]
+                {
+                    new PointF(rect.X + 5.6f, cy + 0.4f),
+                    new PointF(rect.X + 9.3f, cy + 4.1f),
+                    new PointF(rect.X + 16.4f, cy - 3.8f)
+                });
+            }
+            else
+            {
+                using var fill = new SolidBrush(hovered ? Theme.AccentSoft : Theme.Surface);
+                g.FillPath(fill, path);
+                using var border = new Pen(hovered ? Theme.Accent : Theme.CheckBoxBorder, hovered ? 2f : 1.6f);
+                g.DrawPath(border, path);
+            }
+        }
+
+        g.SmoothingMode = oldMode;
+        e.Handled = true;
     }
 
     public FolderManagerForm()
@@ -135,11 +228,10 @@ public sealed class FolderManagerForm : UserControl
         {
             Name = "Pick",
             HeaderText = string.Empty,
-            Width = 42,
+            Width = 54,
             AutoSizeMode = DataGridViewAutoSizeColumnMode.None,
-            ReadOnly = false,
-            FlatStyle = FlatStyle.Flat,
-            ToolTipText = "勾选后可批量操作"
+            ReadOnly = true,
+            ToolTipText = "点击勾选，可批量操作"
         };
         pickCol.DefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleCenter;
         pickCol.DefaultCellStyle.Padding = new Padding(0);
@@ -161,15 +253,45 @@ public sealed class FolderManagerForm : UserControl
         _grid.Columns.Add(MakeColumn("Status", "当前状态", 90));
         _grid.Columns.Add(MakeColumn("Reason", "原因 / 说明", 180));
 
-        // 除勾选列外均为只读；多选通过勾选列、Ctrl / Shift 点击或「全选」完成
-        _grid.ReadOnly = false;
+        // 勾选列由程序自绘（圆角方框 + 对勾）并自行处理点击，不进入单元格编辑状态
+        _grid.ReadOnly = true;
 
-        _grid.CurrentCellDirtyStateChanged += (_, _) =>
+        _grid.CellPainting += Grid_CellPainting;
+        _grid.CellClick += (_, e) =>
         {
-            if (_grid.IsCurrentCellDirty)
+            if (_busy || e.RowIndex < 0 || e.ColumnIndex < 0)
             {
-                _grid.CommitEdit(DataGridViewDataErrorContexts.Commit);
+                return;
             }
+
+            if (string.Equals(_grid.Columns[e.ColumnIndex].Name, "Pick", StringComparison.Ordinal))
+            {
+                ToggleCheckAt(e.RowIndex);
+            }
+        };
+        _grid.CellMouseMove += (_, e) =>
+        {
+            var overPick = e.RowIndex >= 0 && e.ColumnIndex >= 0 &&
+                           string.Equals(_grid.Columns[e.ColumnIndex].Name, "Pick", StringComparison.Ordinal);
+            var newHover = overPick ? e.RowIndex : -1;
+            if (newHover != _hoverPickRow)
+            {
+                InvalidatePickCell(_hoverPickRow);
+                _hoverPickRow = newHover;
+                InvalidatePickCell(_hoverPickRow);
+            }
+
+            _grid.Cursor = overPick ? Cursors.Hand : Cursors.Default;
+        };
+        _grid.CellMouseLeave += (_, _) =>
+        {
+            if (_hoverPickRow != -1)
+            {
+                InvalidatePickCell(_hoverPickRow);
+                _hoverPickRow = -1;
+            }
+
+            _grid.Cursor = Cursors.Default;
         };
         _grid.CellValueChanged += (_, e) =>
         {
@@ -193,6 +315,11 @@ public sealed class FolderManagerForm : UserControl
             if (e.Control && e.KeyCode == Keys.A)
             {
                 SetAllChecks(true);
+                e.Handled = true;
+            }
+            else if (e.KeyCode == Keys.Space && _grid.CurrentRow is not null)
+            {
+                ToggleCheckAt(_grid.CurrentRow.Index);
                 e.Handled = true;
             }
         };
@@ -274,6 +401,7 @@ public sealed class FolderManagerForm : UserControl
         }
 
         _reloading = true;
+        _hoverPickRow = -1;
         try
         {
             _grid.Rows.Clear();

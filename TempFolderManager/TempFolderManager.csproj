@@ -17,7 +17,7 @@
     <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
     <GenerateDocumentationFile>false</GenerateDocumentationFile>
     <DebugType>embedded</DebugType>
-    <Version>1.0.4</Version>
+    <Version>1.0.5</Version>
     <Company>TempFolderManager</Company>
     <Product>临时文件夹管理器</Product>
     <AssemblyTitle>临时文件夹管理器</AssemblyTitle>

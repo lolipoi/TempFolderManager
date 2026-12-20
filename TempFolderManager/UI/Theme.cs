@@ -18,6 +18,10 @@ public static class Theme
     public static Color Danger => Dark ? Color.FromArgb(255, 110, 110) : Color.FromArgb(200, 44, 44);
     public static Color Success => Dark ? Color.FromArgb(80, 200, 120) : Color.FromArgb(22, 138, 74);
     public static Color Warning => Dark ? Color.FromArgb(240, 180, 60) : Color.FromArgb(180, 116, 0);
+    /// <summary>自绘复选框未选中时的边框色。</summary>
+    public static Color CheckBoxBorder => Dark ? Color.FromArgb(104, 107, 120) : Color.FromArgb(148, 154, 164);
+    /// <summary>自绘复选框悬停时的浅色底。</summary>
+    public static Color AccentSoft => Dark ? Color.FromArgb(48, 58, 86) : Color.FromArgb(232, 240, 254);
 
     public static Font BaseFont { get; } = new("Microsoft YaHei UI", 9F, FontStyle.Regular, GraphicsUnit.Point);
     public static Font BoldFont { get; } = new("Microsoft YaHei UI", 9F, FontStyle.Bold, GraphicsUnit.Point);
@@ -171,7 +175,7 @@ public static class Theme
         grid.DefaultCellStyle.Font = BaseFont;
         grid.DefaultCellStyle.Padding = new Padding(8, 4, 8, 4);
         grid.RowHeadersVisible = false;
-        grid.RowTemplate.Height = 34;
+        grid.RowTemplate.Height = 38;
         grid.AllowUserToAddRows = false;
         grid.AllowUserToDeleteRows = false;
         grid.AllowUserToResizeRows = false;
@@ -179,6 +183,29 @@ public static class Theme
         grid.SelectionMode = DataGridViewSelectionMode.FullRowSelect;
         grid.MultiSelect = true;
         grid.AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill;
+    }
+
+    /// <summary>生成圆角矩形路径，用于自绘控件（复选框、卡片边框等）。</summary>
+    public static GraphicsPath MakeRoundedRect(Rectangle rect, int radius)
+    {
+        var path = new GraphicsPath();
+        var d = Math.Max(1, radius * 2);
+        if (d > rect.Width)
+        {
+            d = rect.Width;
+        }
+
+        if (d > rect.Height)
+        {
+            d = rect.Height;
+        }
+
+        path.AddArc(rect.X, rect.Y, d, d, 180, 90);
+        path.AddArc(rect.Right - d, rect.Y, d, d, 270, 90);
+        path.AddArc(rect.Right - d, rect.Bottom - d, d, d, 0, 90);
+        path.AddArc(rect.X, rect.Bottom - d, d, d, 90, 90);
+        path.CloseFigure();
+        return path;
     }
 
     /// <summary>绘制圆角矩形边框，用于卡片区域。</summary>
