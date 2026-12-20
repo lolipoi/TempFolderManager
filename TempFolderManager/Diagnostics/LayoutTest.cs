@@ -82,6 +82,21 @@ internal static class LayoutTest
             failed++;
         }
 
+        // 创建窗口：「自定义日期时间」默认值必须是近未来（约 1 小时后），
+        // 不能默认成「今天 + 7 天」——否则用户只改时间不改日期会误得 7 天后的到期时间。
+        var create = new CreateFolderForm(Path.GetTempPath());
+        create.CreateControl();
+        ForceLayout(create);
+        var now = DateTime.Now;
+        var customDefault = create.CustomExpiryValue;
+        var defaultOk = customDefault > now.AddMinutes(30) && customDefault < now.AddHours(3);
+        Console.WriteLine($"[创建窗口] 自定义日期时间默认={customDefault:yyyy-MM-dd HH:mm}（当前 {now:yyyy-MM-dd HH:mm}），近未来={defaultOk}");
+        if (!defaultOk)
+        {
+            Console.WriteLine("  ✗ 自定义日期时间默认值不是近未来（可能仍为 7 天后）");
+            failed++;
+        }
+
         // 管理页：列表应随窗口伸缩，不应出现横向滚动条
         var manager = new FolderManagerForm { Size = new Size(832, 630) };
         manager.CreateControl();

@@ -30,6 +30,9 @@ public sealed class CreateFolderForm : Form
 
     public TempFolderManager.Models.TempFolder? CreatedFolder { get; private set; }
 
+    /// <summary>仅供布局 / 回归自检读取「自定义日期时间」选择器的当前默认值。</summary>
+    internal DateTime CustomExpiryValue => _datePicker.Value;
+
     public CreateFolderForm(string? parentDirectory)
     {
         _config = ConfigService.Load();
@@ -165,11 +168,20 @@ public sealed class CreateFolderForm : Form
             Width = 180,
             Font = Theme.BaseFont,
             Margin = new Padding(16, 0, 0, 0),
-            Value = DateTime.Now.AddDays(7)
+            Value = DefaultCustomDate()
         };
         _datePicker.ValueChanged += (_, _) => UpdateExpiryPreview();
         customRow.Controls.Add(_datePicker);
         root.Controls.Add(customRow);
+
+        // 选中「自定义日期时间」时，若默认值已落在过去（窗口开了很久），重置为约 1 小时后
+        _rCustomDate.CheckedChanged += (_, _) =>
+        {
+            if (_rCustomDate.Checked && _datePicker.Value <= DateTime.Now.AddMinutes(1))
+            {
+                _datePicker.Value = DefaultCustomDate();
+            }
+        };
 
         // 预计到期
         _expiryLabel = new Label
@@ -279,6 +291,17 @@ public sealed class CreateFolderForm : Form
         }
     }
 
+    /// <summary>
+    /// 「自定义日期时间」的初始值：约 1 小时后（向上取整到 5 分钟）。
+    /// 不能沿用「今天 + 7 天」：它与「7 天」预设重复，用户只改时间没改日期时会误得一周后的到期时间。
+    /// </summary>
+    private static DateTime DefaultCustomDate()
+    {
+        var t = DateTime.Now.AddHours(1);
+        t = new DateTime(t.Year, t.Month, t.Day, t.Hour, t.Minute, 0);
+        return t.AddMinutes((5 - t.Minute % 5) % 5);
+    }
+
     private DateTimeOffset ComputeExpiry()
     {
         var now = DateTimeOffset.Now;
@@ -309,10 +332,16 @@ public sealed class CreateFolderForm : Form
         var span = expiry - DateTimeOffset.Now;
         if (span.TotalDays >= 1)
         {
-            return $"约 {(int)span.TotalDays} 天 {span.Hours} 小时后";
+            var days = (int)span.TotalDays;
+            return span.Hours == 0 ? $"约 {days} 天后" : $"约 {days} 天 {span.Hours} 小时后";
         }
 
-        return $"约 {(int)span.TotalHours} 小时后";
+        if (span.TotalHours >= 1)
+        {
+            return $"约 {(int)span.TotalHours} 小时后";
+        }
+
+        return $"约 {Math.Max(1, (int)Math.Ceiling(span.TotalMinutes))} 分钟后";
     }
 
     private void DoCreate()
