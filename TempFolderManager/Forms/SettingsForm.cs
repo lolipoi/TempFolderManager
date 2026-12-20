@@ -24,6 +24,9 @@ public sealed class SettingsForm : UserControl
 
     public event Action? ThemeChanged;
 
+    /// <summary>任务 / 右键菜单 / 通知身份状态发生变化时触发，主窗口据此刷新底部状态栏。</summary>
+    public event Action? StatusChanged;
+
     public SettingsForm()
     {
         _config = ConfigService.Load();
@@ -64,6 +67,12 @@ public sealed class SettingsForm : UserControl
             Margin = new Padding(0, 0, 0, 12)
         });
 
+        // 操作结果提示放在页面顶部：设置页较长，若放在页面最底部，点上方按钮后提示落在
+        // 可视区之外，看起来就像「点了没反应」。
+        _message = MakeWrapLabel(string.Empty, muted: true);
+        _message.Margin = new Padding(2, 0, 0, 10);
+        root.Controls.Add(_message);
+
         // ---- 自动清理 ----
         // 卡片用自增高的 TableLayoutPanel：Panel + Dock=Top 子控件在 AutoSize 下会塌成 0 高
         var c1 = Theme.MakeCardLayout();
@@ -72,6 +81,7 @@ public sealed class SettingsForm : UserControl
         c1.Controls.Add(Theme.MakeLabel("自动清理（Windows 任务计划程序）", bold: true));
 
         _autoCleanup = MakeCheck("启用自动清理：到期文件夹自动移入回收站");
+        _autoCleanup.Checked = _config.AutoCleanupEnabled;
         c1.Controls.Add(_autoCleanup);
 
         var intervalRow = new FlowLayoutPanel
@@ -222,11 +232,11 @@ public sealed class SettingsForm : UserControl
         };
         c4.Controls.Add(_darkTheme);
         root.Controls.Add(card4);
-
-        _message = MakeWrapLabel(string.Empty, muted: true);
-        _message.Margin = new Padding(2, 8, 0, 0);
-        root.Controls.Add(_message);
     }
+
+    // ---- 供自检 / 布局测试读取的只读入口 ----
+    internal CheckBox AutoCleanupCheckBox => _autoCleanup;
+    internal Label MessageLabel => _message;
 
     /// <summary>创建会自动换行、宽度随容器自适应的文字标签。</summary>
     private Label MakeWrapLabel(string text, bool muted = false, bool warning = false)
@@ -278,9 +288,11 @@ public sealed class SettingsForm : UserControl
         ContextMenuService.IsInstalled(out var menuDetail);
         var identity = NotificationService.IdentityRegistered ? "通知身份已注册" : "通知身份未注册";
         _menuStatus.Text = $"右键菜单：{menuDetail}；{identity}";
+
+        StatusChanged?.Invoke();
     }
 
-    private void SetMessage(string text, bool error)
+    internal void SetMessage(string text, bool error)
     {
         _message.Text = text;
         _message.ForeColor = error ? Theme.Danger : Theme.Success;
@@ -288,7 +300,12 @@ public sealed class SettingsForm : UserControl
 
     private void SaveAndInstallTasks()
     {
-        _config.AutoCleanupEnabled = _autoCleanup.Checked;
+        // 这个按钮的语义就是「保存并安装计划任务」：
+        // 无论「启用自动清理」之前是否勾选，点击它都应当启用并安装任务，
+        // 绝不能因为复选框默认未勾选就反过来把已有任务卸载掉。
+        // 需要关闭自动清理时使用旁边的「卸载计划任务」。
+        _autoCleanup.Checked = true;
+        _config.AutoCleanupEnabled = true;
         _config.CleanupIntervalHours = (int)_interval.Value;
         _config.RunOnLogon = _onLogon.Checked;
         _config.NotifyOnCreate = _notifyCreate.Checked;
@@ -296,23 +313,42 @@ public sealed class SettingsForm : UserControl
         _config.DarkTheme = _darkTheme.Checked;
         ConfigService.Save(_config);
 
-        if (!_config.AutoCleanupEnabled)
+        // 先显示「正在处理」，避免 schtasks 执行期间界面看起来毫无反应
+        SetMessage("正在保存并安装计划任务…", false);
+        _message.Update();
+
+        TaskOperationResult r;
+        try
         {
-            var uninstall = ScheduledTaskService.Uninstall();
-            SetMessage("已保存设置并关闭自动清理。" + uninstall.Message, !uninstall.Success);
-            RefreshStatus();
-            return;
+            r = ScheduledTaskService.Install(_config.CleanupIntervalHours, _config.RunOnLogon);
+        }
+        catch (Exception ex)
+        {
+            LogService.Error("安装计划任务异常", ex);
+            r = new TaskOperationResult { Success = false, Message = "安装计划任务异常：" + ex.Message };
         }
 
-        var r = ScheduledTaskService.Install(_config.CleanupIntervalHours, _config.RunOnLogon);
         var extra = r.RequiresAdmin ? "（部分操作可能需要管理员权限）" : string.Empty;
-        SetMessage(r.Message + extra, !r.Success);
+        SetMessage((r.Success ? "设置已保存。" : "设置已保存，但计划任务安装失败：") + r.Message + extra, !r.Success);
         RefreshStatus();
     }
 
     private void UninstallTasks()
     {
-        var r = ScheduledTaskService.Uninstall();
+        SetMessage("正在卸载计划任务…", false);
+        _message.Update();
+
+        TaskOperationResult r;
+        try
+        {
+            r = ScheduledTaskService.Uninstall();
+        }
+        catch (Exception ex)
+        {
+            LogService.Error("卸载计划任务异常", ex);
+            r = new TaskOperationResult { Success = false, Message = "卸载计划任务异常：" + ex.Message };
+        }
+
         _config.AutoCleanupEnabled = false;
         _autoCleanup.Checked = false;
         ConfigService.Save(_config);
@@ -322,9 +358,19 @@ public sealed class SettingsForm : UserControl
 
     private void RunNow()
     {
+        // 立即执行前先把界面上的选项落盘，避免用到旧的 _config 值
+        _config.CleanupIntervalHours = (int)_interval.Value;
+        _config.RunOnLogon = _onLogon.Checked;
+        _config.NotifyOnCreate = _notifyCreate.Checked;
+        _config.NotifyOnCleanup = _notifyCleanup.Checked;
+        _config.DarkTheme = _darkTheme.Checked;
+        ConfigService.Save(_config);
+
+        SetMessage("正在执行清理检查…", false);
+        _message.Update();
         try
         {
-            var report = CleanupService.Run(sendNotifications: _config.NotifyOnCleanup);
+            var report = CleanupService.Run(sendNotifications: _notifyCleanup.Checked);
             var text = report.AbortedDueToCorruption
                 ? "配置文件损坏，已中止清理，未删除任何文件。"
                 : $"检查 {report.Checked} 条，移入回收站 {report.Recycled} 个，失败 {report.Failed} 个，跳过 {report.Skipped} 个。";

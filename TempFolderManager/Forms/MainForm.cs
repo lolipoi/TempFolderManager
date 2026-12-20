@@ -176,7 +176,7 @@ public sealed class MainForm : Form
             "create" => BuildCreatePage(),
             "manage" => _manager ??= new FolderManagerForm(),
             "presets" => BuildPresetPage(),
-            "settings" => _settings ??= new SettingsForm(),
+            "settings" => EnsureSettingsPage(),
             "logs" => BuildLogsPage(),
             "contextmenu" => BuildContextMenuPage(),
             "about" => new AboutForm(),
@@ -188,19 +188,28 @@ public sealed class MainForm : Form
             _manager.Reload();
         }
 
-        if (key == "settings" && _settings is not null)
+        page.Dock = DockStyle.Fill;
+        _content.Controls.Add(page);
+        _current = page;
+        UpdateFooter();
+    }
+
+    /// <summary>设置页只创建一次并只订阅一次事件，避免重复导航后事件处理器叠加。</summary>
+    private SettingsForm EnsureSettingsPage()
+    {
+        if (_settings is null)
         {
+            _settings = new SettingsForm();
             _settings.ThemeChanged += () =>
             {
                 Theme.Dark = ConfigService.Load().DarkTheme;
                 ApplyThemeRecursively();
             };
+            // 任务 / 右键菜单状态改变后同步刷新底部状态栏，避免设置页显示「已安装」而底栏仍显示「未安装」
+            _settings.StatusChanged += UpdateFooter;
         }
 
-        page.Dock = DockStyle.Fill;
-        _content.Controls.Add(page);
-        _current = page;
-        UpdateFooter();
+        return _settings;
     }
 
     private void ApplyThemeRecursively()

@@ -52,6 +52,19 @@ internal static class LayoutTest
             failed++;
         }
 
+        // 操作结果提示必须出现在首屏可视区内（页面顶部），
+        // 否则点了按钮后提示落在页面底部看不见，用户会以为「没有任何反应」。
+        settings.SetMessage("测试提示：已创建每小时清理任务", false);
+        ForceLayout(settings);
+        var msg = settings.MessageLabel;
+        var msgInView = msg.Top >= 0 && msg.Top + msg.Height <= viewH;
+        Console.WriteLine($"[设置页] 操作提示 Top={msg.Top}，高度={msg.Height}，可视高度={viewH}，首屏可见={msgInView}");
+        if (!msgInView)
+        {
+            Console.WriteLine("  ✗ 操作结果提示不在首屏可视区内，点击按钮后看不到反馈");
+            failed++;
+        }
+
         // 窄窗口下文字必须重新换行（内容高度应变大），且不应出现横向滚动条
         settings.Size = new Size(560, 630);
         ForceLayout(settings);

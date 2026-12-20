@@ -32,6 +32,7 @@ public static class SelfTest
         {
             TestJsonAtomicWrite();
             TestIcons();
+            TestSettingsUiState();
             TestRejectDangerousPaths();
             TestExeDirectoryRules();
             TestCreateWithPreset();
@@ -169,6 +170,40 @@ public static class SelfTest
         catch (Exception ex)
         {
             Record("右键菜单图标清理", false, ex.Message);
+        }
+    }
+
+    /// <summary>
+    /// 回归测试：设置页「启用自动清理」复选框必须反映已保存的配置。
+    /// 曾漏掉初始化导致复选框恒为未勾选，点「保存并安装计划任务」时反而走入关闭/卸载分支，
+    /// 表现为点击后毫无反应、任务始终装不上。
+    /// </summary>
+    private static void TestSettingsUiState()
+    {
+        try
+        {
+            ApplicationConfiguration.Initialize();
+            Application.SetDefaultFont(UI.Theme.BaseFont);
+
+            ConfigService.Save(new AppConfig { AutoCleanupEnabled = true, Presets = AppConfig.DefaultPresets() });
+            using (var form = new Forms.SettingsForm())
+            {
+                var cb = form.AutoCleanupCheckBox;
+                Record("设置页“启用自动清理”复选框与配置一致（开启）", cb.Checked,
+                    $"配置 AutoCleanupEnabled={ConfigService.Load().AutoCleanupEnabled}，复选框={cb.Checked}");
+            }
+
+            ConfigService.Save(new AppConfig { AutoCleanupEnabled = false, Presets = AppConfig.DefaultPresets() });
+            using (var form = new Forms.SettingsForm())
+            {
+                var cb = form.AutoCleanupCheckBox;
+                Record("设置页“启用自动清理”复选框与配置一致（关闭）", !cb.Checked,
+                    $"配置 AutoCleanupEnabled={ConfigService.Load().AutoCleanupEnabled}，复选框={cb.Checked}");
+            }
+        }
+        catch (Exception ex)
+        {
+            Record("设置页“启用自动清理”复选框与配置一致", false, ex.Message);
         }
     }
 
