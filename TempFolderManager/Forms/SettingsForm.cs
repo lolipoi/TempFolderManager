@@ -11,7 +11,6 @@ public sealed class SettingsForm : UserControl
 
     private CheckBox _autoCleanup = null!;
     private NumericUpDown _interval = null!;
-    private CheckBox _onLogon = null!;
     private CheckBox _notifyCreate = null!;
     private CheckBox _notifyCleanup = null!;
     private CheckBox _darkTheme = null!;
@@ -84,14 +83,16 @@ public sealed class SettingsForm : UserControl
         _autoCleanup.Checked = _config.AutoCleanupEnabled;
         c1.Controls.Add(_autoCleanup);
 
+        // 「登录后立即检查一次」不再是独立开关：启用自动清理即包含登录后检查 + 按间隔循环，
+        // 避免两个复选框描述同一件事、还可以出现「启用清理但不登录检查」的别扭组合。
         var intervalRow = new FlowLayoutPanel
         {
             AutoSize = true,
             FlowDirection = FlowDirection.LeftToRight,
             WrapContents = false,
-            Margin = new Padding(0, 6, 0, 4)
+            Margin = new Padding(24, 6, 0, 4)
         };
-        intervalRow.Controls.Add(Theme.MakeLabel("检查间隔：每", muted: true));
+        intervalRow.Controls.Add(Theme.MakeLabel("登录 Windows 后立即检查一次，之后每", muted: true));
         _interval = new NumericUpDown
         {
             Minimum = 1,
@@ -104,12 +105,8 @@ public sealed class SettingsForm : UserControl
             Margin = new Padding(6, 0, 6, 0)
         };
         intervalRow.Controls.Add(_interval);
-        intervalRow.Controls.Add(Theme.MakeLabel("小时执行一次", muted: true));
+        intervalRow.Controls.Add(Theme.MakeLabel("小时检查一次", muted: true));
         c1.Controls.Add(intervalRow);
-
-        _onLogon = MakeCheck("登录 Windows 后也立即检查一次");
-        _onLogon.Checked = _config.RunOnLogon;
-        c1.Controls.Add(_onLogon);
 
         var btnRow1 = new FlowLayoutPanel
         {
@@ -307,7 +304,6 @@ public sealed class SettingsForm : UserControl
         _autoCleanup.Checked = true;
         _config.AutoCleanupEnabled = true;
         _config.CleanupIntervalHours = (int)_interval.Value;
-        _config.RunOnLogon = _onLogon.Checked;
         _config.NotifyOnCreate = _notifyCreate.Checked;
         _config.NotifyOnCleanup = _notifyCleanup.Checked;
         _config.DarkTheme = _darkTheme.Checked;
@@ -320,7 +316,7 @@ public sealed class SettingsForm : UserControl
         TaskOperationResult r;
         try
         {
-            r = ScheduledTaskService.Install(_config.CleanupIntervalHours, _config.RunOnLogon);
+            r = ScheduledTaskService.Install(_config.CleanupIntervalHours);
         }
         catch (Exception ex)
         {
@@ -360,7 +356,6 @@ public sealed class SettingsForm : UserControl
     {
         // 立即执行前先把界面上的选项落盘，避免用到旧的 _config 值
         _config.CleanupIntervalHours = (int)_interval.Value;
-        _config.RunOnLogon = _onLogon.Checked;
         _config.NotifyOnCreate = _notifyCreate.Checked;
         _config.NotifyOnCleanup = _notifyCleanup.Checked;
         _config.DarkTheme = _darkTheme.Checked;

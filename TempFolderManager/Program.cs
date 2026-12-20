@@ -85,7 +85,7 @@ internal static class Program
             {
                 EnsureConsole();
                 var cfg = ConfigService.Load();
-                var r = ScheduledTaskService.Install(cfg.CleanupIntervalHours, cfg.RunOnLogon);
+                var r = ScheduledTaskService.Install(cfg.CleanupIntervalHours);
                 return RunCli(new ContextMenuResult
                 {
                     Success = r.Success, Message = r.Message, RequiresAdmin = r.RequiresAdmin

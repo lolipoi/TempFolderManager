@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text;
 using TempFolderManager.Models;
 using TempFolderManager.Security;
@@ -28,6 +29,66 @@ public static class FolderService
         }
     }
 
+    private const int MaxNameLength = 100;
+
+    /// <summary>
+    /// 若目标路径已被同名文件夹或文件占用，则自动在名称后追加日期编号（yyMMdd，例如 261220）；
+    /// 若该名称仍被占用，继续追加 -2、-3…；未占用时原样返回请求的名称。
+    /// 非法名称保持原样，交由安全校验给出明确拒绝原因。
+    /// </summary>
+    private static string ResolveAvailableName(string? parentDirectory, string requestedName, out bool renamed)
+    {
+        renamed = false;
+        if (requestedName.Length == 0 ||
+            requestedName.Length > MaxNameLength ||
+            requestedName.Contains("..", StringComparison.Ordinal) ||
+            (requestedName.StartsWith('.') && requestedName.Length <= 2) ||
+            requestedName.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
+        {
+            return requestedName;
+        }
+
+        var parent = PathSafetyValidator.TryNormalize(parentDirectory);
+        if (parent is null || !IsPathOccupied(parent, requestedName))
+        {
+            return requestedName;
+        }
+
+        var dateCode = DateTime.Now.ToString("yyMMdd", CultureInfo.InvariantCulture);
+        for (var n = 1; n <= 999; n++)
+        {
+            var suffix = n == 1 ? dateCode : dateCode + "-" + n.ToString(CultureInfo.InvariantCulture);
+            var maxBase = MaxNameLength - suffix.Length;
+            if (maxBase < 1)
+            {
+                break;
+            }
+
+            var baseName = requestedName.Length > maxBase ? requestedName[..maxBase] : requestedName;
+            var candidate = baseName + suffix;
+            if (!IsPathOccupied(parent, candidate))
+            {
+                renamed = true;
+                return candidate;
+            }
+        }
+
+        return requestedName;
+    }
+
+    private static bool IsPathOccupied(string parent, string name)
+    {
+        try
+        {
+            var path = Path.Combine(parent, name);
+            return Directory.Exists(path) || File.Exists(path);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
     /// <summary>
     /// 创建临时文件夹并登记。全部安全检查在写入前完成。
     /// </summary>
@@ -42,15 +103,21 @@ public static class FolderService
                     return new CreateResult { Success = false, Message = "到期时间必须晚于当前时间" };
                 }
 
-                var check = PathSafetyValidator.ValidateForCreation(parentDirectory, folderName, out var fullPath);
-                if (!check.Ok)
-                {
-                    LogService.Warn($"拒绝创建：{check.Reason}（父目录={parentDirectory}，名称={folderName}）");
-                    return new CreateResult { Success = false, Message = check.Reason };
-                }
+            var requestedName = (folderName ?? string.Empty).Trim();
 
-                // 创建目录
-                Directory.CreateDirectory(fullPath);
+            // 同名文件夹已存在时不覆盖也不报错：自动追加日期编号（yyMMdd，如 261220），
+            // 仍重复则继续追加 -2、-3…；最终名称同样交给安全校验做完整检查。
+            var finalName = ResolveAvailableName(parentDirectory, requestedName, out var renamed);
+
+            var check = PathSafetyValidator.ValidateForCreation(parentDirectory, finalName, out var fullPath);
+            if (!check.Ok)
+            {
+                LogService.Warn($"拒绝创建：{check.Reason}（父目录={parentDirectory}，名称={finalName}）");
+                return new CreateResult { Success = false, Message = check.Reason };
+            }
+
+            // 创建目录
+            Directory.CreateDirectory(fullPath);
 
                 var record = new TempFolder
                 {
@@ -81,8 +148,15 @@ public static class FolderService
                 list.Add(record);
                 FolderStore.Save(list);
 
-                LogService.Info($"已创建临时文件夹：{fullPath}，到期 {expiresAt:yyyy-MM-dd HH:mm}");
-                return new CreateResult { Success = true, Message = "创建成功", Folder = record };
+                LogService.Info(renamed
+                    ? $"同名文件夹已存在，自动改名后创建：{fullPath}，到期 {expiresAt:yyyy-MM-dd HH:mm}"
+                    : $"已创建临时文件夹：{fullPath}，到期 {expiresAt:yyyy-MM-dd HH:mm}");
+                return new CreateResult
+                {
+                    Success = true,
+                    Message = renamed ? $"同名已存在，已创建为「{record.Name}」" : "创建成功",
+                    Folder = record
+                };
             }
             catch (UnauthorizedAccessException)
             {

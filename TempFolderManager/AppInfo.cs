@@ -9,7 +9,7 @@ public static class AppInfo
 {
     public const string AppName = "TempFolderManager";
     public const string DisplayName = "临时文件夹管理器";
-    public const string Version = "1.0.2";
+    public const string Version = "1.0.3";
 
     /// <summary>Toast 通知使用的应用身份（AUMID）。</summary>
     public const string AppUserModelId = "TempFolderManager.Desktop";

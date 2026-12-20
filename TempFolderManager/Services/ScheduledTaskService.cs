@@ -43,7 +43,11 @@ public static class ScheduledTaskService
         }
     }
 
-    public static TaskOperationResult Install(int intervalHours, bool onLogon)
+    /// <summary>
+    /// 安装自动清理任务：始终同时安装「每 N 小时循环」与「登录后立即检查」两个任务。
+    /// 登录后检查是自动清理的固有组成部分，不再作为独立开关。
+    /// </summary>
+    public static TaskOperationResult Install(int intervalHours)
     {
         if (intervalHours is < 1 or > 24)
         {
@@ -72,25 +76,17 @@ public static class ScheduledTaskService
             messages.Add($"已创建每小时清理任务（每 {intervalHours} 小时执行一次）");
         }
 
-        if (onLogon)
+        var logonXml = BuildTaskXml(intervalHours, logonTrigger: true);
+        var logonResult = CreateTask(LogonTaskName, logonXml);
+        if (!logonResult.Success)
         {
-            var logonXml = BuildTaskXml(intervalHours, logonTrigger: true);
-            var logonResult = CreateTask(LogonTaskName, logonXml);
-            if (!logonResult.Success)
-            {
-                ok = false;
-                needAdmin |= logonResult.RequiresAdmin;
-                messages.Add("登录任务：" + logonResult.Message);
-            }
-            else
-            {
-                messages.Add("已创建登录后检查任务");
-            }
+            ok = false;
+            needAdmin |= logonResult.RequiresAdmin;
+            messages.Add("登录任务：" + logonResult.Message);
         }
         else
         {
-            var del = DeleteTask(LogonTaskName);
-            messages.Add(del.Success ? "已移除登录后检查任务" : "登录后检查任务本就未安装");
+            messages.Add("已创建登录后检查任务");
         }
 
         LogService.Info("安装计划任务：" + string.Join("；", messages) + (ok ? "" : "（存在失败项）"));

@@ -364,8 +364,37 @@ public static class SelfTest
         var r = FolderService.Create(work, "我的临时资料 2026", DateTimeOffset.Now.AddDays(3));
         Record("手动输入名称创建", r.Success, r.Success ? r.Folder!.FullPath : r.Message);
 
+        // 同名文件夹已存在 → 自动追加日期编号（yyMMdd），不覆盖原文件夹
+        var dateCode = DateTime.Now.ToString("yyMMdd", System.Globalization.CultureInfo.InvariantCulture);
+        var expectedSecond = "我的临时资料 2026" + dateCode;
         var dup = FolderService.Create(work, "我的临时资料 2026", DateTimeOffset.Now.AddDays(3));
-        Record("同名重复创建被拒绝", !dup.Success, dup.Message);
+        var okSecond = dup.Success && dup.Folder is not null &&
+                       dup.Folder!.Name == expectedSecond &&
+                       Directory.Exists(Path.Combine(work, expectedSecond)) &&
+                       r.Folder is not null && Directory.Exists(r.Folder.FullPath);
+        Record("同名文件夹自动加日期编号（如 261220）", okSecond,
+            dup.Success ? $"原文件夹保留={Directory.Exists(r.Folder!.FullPath)}；新名称={dup.Folder!.Name}" : dup.Message);
+
+        // 同日再次同名 → 在日期编号后再追加 -2
+        var expectedThird = expectedSecond + "-2";
+        var dup2 = FolderService.Create(work, "我的临时资料 2026", DateTimeOffset.Now.AddDays(3));
+        var okThird = dup2.Success && dup2.Folder is not null &&
+                      dup2.Folder!.Name == expectedThird &&
+                      Directory.Exists(Path.Combine(work, expectedThird));
+        Record("同日再次重名追加 -2 序号", okThird,
+            dup2.Success ? dup2.Folder!.Name : dup2.Message);
+
+        // 已存在的普通文件夹（非本程序创建）同样不被覆盖，内容保持完好
+        var plain = Path.Combine(work, "已有普通目录");
+        Directory.CreateDirectory(plain);
+        File.WriteAllText(Path.Combine(plain, "keep.txt"), "important");
+        var expectedPlain = "已有普通目录" + dateCode;
+        var r3 = FolderService.Create(work, "已有普通目录", DateTimeOffset.Now.AddDays(1));
+        var okPlain = r3.Success && r3.Folder is not null &&
+                      r3.Folder!.Name == expectedPlain &&
+                      File.Exists(Path.Combine(plain, "keep.txt"));
+        Record("同名普通文件夹不被覆盖，内容完好", okPlain,
+            r3.Success ? $"新名称={r3.Folder!.Name}；原内容保留={File.Exists(Path.Combine(plain, "keep.txt"))}" : r3.Message);
     }
 
     private static void TestCustomExpiry()

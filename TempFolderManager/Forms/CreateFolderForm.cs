@@ -56,7 +56,7 @@ public sealed class CreateFolderForm : Form
         MaximizeBox = false;
         MinimizeBox = false;
         ShowInTaskbar = true;
-        ClientSize = new Size(460, 470);
+        ClientSize = new Size(460, 500);
         AutoScaleMode = AutoScaleMode.Dpi;
         KeyPreview = true;
 
@@ -112,11 +112,12 @@ public sealed class CreateFolderForm : Form
 
         root.Controls.Add(new Label
         {
-            Text = "可直接输入新名称；预设名称可在「管理预设」中增删改。",
+            Text = "可直接输入新名称；预设名称可在「管理预设」中增删改。\r\n若同名文件夹已存在，会自动在名称后加日期编号（如 临时资料261220）。",
             ForeColor = Theme.TextMuted,
             Font = Theme.SmallFont,
             AutoSize = true,
-            Margin = new Padding(0, 0, 0, 12)
+            MaximumSize = new Size(410, 0),
+            Margin = new Padding(0, 0, 0, 10)
         });
 
         // 有效期

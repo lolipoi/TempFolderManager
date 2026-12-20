@@ -76,6 +76,15 @@ internal static class LayoutTest
             failed++;
         }
 
+        // 任何子控件（含卡片内的间隔说明行）都不能伸出窗口右边界
+        var overflow = MaxRight(settings, 0) - settings.ClientSize.Width;
+        Console.WriteLine($"[设置页-窄窗口] 最右控件超出窗口宽度={overflow}px");
+        if (overflow > 1)
+        {
+            Console.WriteLine("  ✗ 有子控件超出窗口右边界被裁切");
+            failed++;
+        }
+
         if (narrowH <= contentH)
         {
             Console.WriteLine("  ✗ 窄窗口下文字未重新换行（内容高度未增加）");
@@ -94,6 +103,14 @@ internal static class LayoutTest
         if (!defaultOk)
         {
             Console.WriteLine("  ✗ 自定义日期时间默认值不是近未来（可能仍为 7 天后）");
+            failed++;
+        }
+
+        var createOverflowY = MaxBottom(create, 0) - create.ClientSize.Height;
+        Console.WriteLine($"[创建窗口] 内容底部超出窗口高度={createOverflowY}px（窗口高 {create.ClientSize.Height}）");
+        if (createOverflowY > 1)
+        {
+            Console.WriteLine("  ✗ 创建窗口内容超出可视区域，底部控件可能被裁切");
             failed++;
         }
 
@@ -123,6 +140,37 @@ internal static class LayoutTest
         }
 
         c.PerformLayout();
+    }
+
+    /// <summary>递归求所有可见子控件在根坐标系下的最右边界（像素）。</summary>
+    private static int MaxRight(Control parent, int originX)
+    {
+        var max = 0;
+        foreach (Control child in parent.Controls)
+        {
+            if (!child.Visible)
+            {
+                continue;
+            }
+
+            max = Math.Max(max, originX + child.Right);
+            max = Math.Max(max, MaxRight(child, originX + child.Left));
+        }
+
+        return max;
+    }
+
+    /// <summary>递归求所有可见子控件在根坐标系下的最下边界（像素）。</summary>
+    private static int MaxBottom(Control parent, int originY)
+    {
+        var max = 0;
+        foreach (Control child in parent.Controls)
+        {
+            max = Math.Max(max, originY + child.Bottom);
+            max = Math.Max(max, MaxBottom(child, originY + child.Top));
+        }
+
+        return max;
     }
 
     /// <summary>内容区实际分配到的高度（不是 PreferredSize）。</summary>

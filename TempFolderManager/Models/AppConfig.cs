@@ -13,11 +13,11 @@ public sealed class AppConfig
     /// <summary>是否启用计划任务自动清理。</summary>
     public bool AutoCleanupEnabled { get; set; } = true;
 
-    /// <summary>自动清理间隔（小时）。</summary>
+    /// <summary>
+    /// 自动清理间隔（小时）。启用自动清理时，登录 Windows 后立即检查一次并始终安装登录检查任务，
+    /// 因此不再单独保留「登录后检查」开关。
+    /// </summary>
     public int CleanupIntervalHours { get; set; } = 1;
-
-    /// <summary>登录 Windows 后是否立即执行一次检查。</summary>
-    public bool RunOnLogon { get; set; } = true;
 
     public bool NotifyOnCreate { get; set; } = true;
 
