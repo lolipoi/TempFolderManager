@@ -125,6 +125,56 @@ internal static class LayoutTest
             failed++;
         }
 
+        // 管理页表头选中时不应出现默认的蓝色高亮
+        var headerStyle = manager.GridView.ColumnHeadersDefaultCellStyle;
+        var headerNoBlue = headerStyle.SelectionBackColor == UI.Theme.SurfaceAlt
+                           && headerStyle.SelectionForeColor == UI.Theme.TextMuted;
+        Console.WriteLine($"[管理页] 表头选中背景色={headerStyle.SelectionBackColor}，与表头同色={headerNoBlue}");
+        if (!headerNoBlue)
+        {
+            Console.WriteLine("  ✗ 表头选中时仍使用不同的高亮背景（蓝色背景未去除）");
+            failed++;
+        }
+
+        // 管理页支持多选、勾选列与全选按钮
+        var grid = manager.GridView;
+        var pickCol = grid.Columns["Pick"];
+        var supportMulti = grid.MultiSelect
+                           && grid.SelectionMode == DataGridViewSelectionMode.FullRowSelect
+                           && pickCol is DataGridViewCheckBoxColumn
+                           && pickCol.ReadOnly == false;
+        Console.WriteLine($"[管理页] 多选={grid.MultiSelect}，选中模式={grid.SelectionMode}，勾选列={(pickCol is DataGridViewCheckBoxColumn)}");
+        if (!supportMulti)
+        {
+            Console.WriteLine("  ✗ 管理页未正确启用多选 / 勾选列");
+            failed++;
+        }
+
+        // 用两条临时行验证「全选 / 取消全选」（只改内存中的行，不写入任何数据）
+        grid.Rows.Clear();
+        grid.Rows.Add(false, "测试项A", @"C:\temp\a", "2026-12-20 10:00", "2026-12-21 10:00", "约 1 天后", "有效", "");
+        grid.Rows.Add(false, "测试项B", @"C:\temp\b", "2026-12-20 10:05", "2026-12-22 10:05", "约 2 天后", "有效", "");
+        manager.ToggleSelectAll();
+        var checkedAfterSelectAll = manager.CheckedCount();
+        var allChecked = checkedAfterSelectAll == 2;
+        var summaryChecked = manager.SummaryText.Contains("已勾选 2 项", StringComparison.Ordinal);
+        var buttonTextAfterSelectAll = manager.SelectAllButtonText;
+        manager.ToggleSelectAll();
+        var noneChecked = manager.CheckedCount() == 0;
+        var buttonTextAfterClear = manager.SelectAllButtonText;
+        Console.WriteLine($"[管理页] 全选后勾选数={checkedAfterSelectAll}，全选按钮文字={buttonTextAfterSelectAll}，取消后勾选数=0，按钮文字={buttonTextAfterClear}");
+        if (!allChecked || !summaryChecked || buttonTextAfterSelectAll != "取消全选")
+        {
+            Console.WriteLine("  ✗ 「全选」未勾选全部记录或汇总未显示已勾选数量");
+            failed++;
+        }
+
+        if (!noneChecked || buttonTextAfterClear != "全选")
+        {
+            Console.WriteLine("  ✗ 再次点击「取消全选」未清空勾选");
+            failed++;
+        }
+
         Console.WriteLine();
         Console.WriteLine(failed == 0 ? "布局自检：全部通过" : $"布局自检：{failed} 项未通过");
         return failed == 0 ? 0 : 1;

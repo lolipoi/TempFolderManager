@@ -10,9 +10,34 @@ public sealed class FolderManagerForm : UserControl
     private DataGridView _grid = null!;
     private Label _summary = null!;
     private Label _status = null!;
+    private Button _selectAllBtn = null!;
     private List<TempFolder> _items = new();
     private readonly List<Button> _actionButtons = new();
+    private string _summaryBase = string.Empty;
     private bool _busy;
+    private bool _reloading;
+    private bool _togglingChecks;
+
+    /// <summary>供布局自检读取控件状态。</summary>
+    internal DataGridView GridView => _grid;
+
+    internal string SummaryText => _summary.Text;
+
+    internal string SelectAllButtonText => _selectAllBtn.Text;
+
+    internal int CheckedCount()
+    {
+        var count = 0;
+        foreach (DataGridViewRow row in _grid.Rows)
+        {
+            if (row.Cells["Pick"].Value is true)
+            {
+                count++;
+            }
+        }
+
+        return count;
+    }
 
     public FolderManagerForm()
     {
@@ -65,6 +90,12 @@ public sealed class FolderManagerForm : UserControl
         head.Controls.Add(refreshBtn);
         _actionButtons.Add(refreshBtn);
 
+        _selectAllBtn = Theme.MakeButton("全选");
+        _selectAllBtn.Width = 88;
+        _selectAllBtn.Click += (_, _) => ToggleSelectAll();
+        head.Controls.Add(_selectAllBtn);
+        _actionButtons.Add(_selectAllBtn);
+
         var cleanupBtn = Theme.MakeButton("立即清理到期项");
         cleanupBtn.Width = 138;
         cleanupBtn.Click += (_, _) => RunCleanupNow();
@@ -99,18 +130,70 @@ public sealed class FolderManagerForm : UserControl
 
         _grid = new DataGridView { Dock = DockStyle.Fill };
         Theme.StyleGrid(_grid);
-        _grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Name", HeaderText = "文件夹名称", FillWeight = 110 });
-        _grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Path", HeaderText = "完整路径", FillWeight = 240 });
-        _grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Created", HeaderText = "创建时间", FillWeight = 110 });
-        _grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Expires", HeaderText = "到期时间", FillWeight = 110 });
-        _grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Remaining", HeaderText = "剩余有效时间", FillWeight = 100 });
-        _grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Status", HeaderText = "当前状态", FillWeight = 90 });
-        _grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Reason", HeaderText = "原因 / 说明", FillWeight = 180 });
+
+        var pickCol = new DataGridViewCheckBoxColumn
+        {
+            Name = "Pick",
+            HeaderText = string.Empty,
+            Width = 42,
+            AutoSizeMode = DataGridViewAutoSizeColumnMode.None,
+            ReadOnly = false,
+            FlatStyle = FlatStyle.Flat,
+            ToolTipText = "勾选后可批量操作"
+        };
+        pickCol.DefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleCenter;
+        pickCol.DefaultCellStyle.Padding = new Padding(0);
+        _grid.Columns.Add(pickCol);
+
+        DataGridViewTextBoxColumn MakeColumn(string name, string header, float weight) => new()
+        {
+            Name = name,
+            HeaderText = header,
+            FillWeight = weight,
+            ReadOnly = true
+        };
+
+        _grid.Columns.Add(MakeColumn("Name", "文件夹名称", 110));
+        _grid.Columns.Add(MakeColumn("Path", "完整路径", 240));
+        _grid.Columns.Add(MakeColumn("Created", "创建时间", 110));
+        _grid.Columns.Add(MakeColumn("Expires", "到期时间", 110));
+        _grid.Columns.Add(MakeColumn("Remaining", "剩余有效时间", 100));
+        _grid.Columns.Add(MakeColumn("Status", "当前状态", 90));
+        _grid.Columns.Add(MakeColumn("Reason", "原因 / 说明", 180));
+
+        // 除勾选列外均为只读；多选通过勾选列、Ctrl / Shift 点击或「全选」完成
+        _grid.ReadOnly = false;
+
+        _grid.CurrentCellDirtyStateChanged += (_, _) =>
+        {
+            if (_grid.IsCurrentCellDirty)
+            {
+                _grid.CommitEdit(DataGridViewDataErrorContexts.Commit);
+            }
+        };
+        _grid.CellValueChanged += (_, e) =>
+        {
+            if (e.RowIndex >= 0 && e.ColumnIndex >= 0 &&
+                string.Equals(_grid.Columns[e.ColumnIndex].Name, "Pick", StringComparison.Ordinal))
+            {
+                UpdateSelectionInfo();
+            }
+        };
+        _grid.SelectionChanged += (_, _) => UpdateSelectionInfo();
         _grid.CellDoubleClick += (_, e) =>
         {
-            if (e.RowIndex >= 0)
+            // 双击某一行只打开该行对应的文件夹；勾选列双击不触发打开
+            if (e.RowIndex >= 0 && _grid.Columns[e.ColumnIndex].Name != "Pick")
             {
-                OpenSelected();
+                OpenRow(e.RowIndex);
+            }
+        };
+        _grid.KeyDown += (_, e) =>
+        {
+            if (e.Control && e.KeyCode == Keys.A)
+            {
+                SetAllChecks(true);
+                e.Handled = true;
             }
         };
         gridHost.Controls.Add(_grid);
@@ -190,61 +273,161 @@ public sealed class FolderManagerForm : UserControl
             _items = FolderService.GetAll();
         }
 
-        _grid.Rows.Clear();
-        foreach (var f in _items)
+        _reloading = true;
+        try
         {
-            var idx = _grid.Rows.Add(
-                f.Name,
-                f.FullPath,
-                f.CreatedAt.ToLocalTime().ToString("yyyy-MM-dd HH:mm"),
-                f.ExpiresAt.ToLocalTime().ToString("yyyy-MM-dd HH:mm"),
-                f.Status == FolderStatus.Recycled ? "—" : f.RemainingText,
-                TempFolder.StatusText(f.Status),
-                string.IsNullOrWhiteSpace(f.LastError) ? string.Empty : f.LastError!);
-
-            var row = _grid.Rows[idx];
-            row.Tag = f.Id;
-            row.DefaultCellStyle.ForeColor = f.Status switch
+            _grid.Rows.Clear();
+            foreach (var f in _items)
             {
-                FolderStatus.Active => Theme.Text,
-                FolderStatus.Expired => Theme.Warning,
-                FolderStatus.Recycled => Theme.TextMuted,
-                FolderStatus.Missing => Theme.TextMuted,
-                FolderStatus.Blocked => Theme.Danger,
-                FolderStatus.Failed => Theme.Danger,
-                _ => Theme.Text
-            };
+                var idx = _grid.Rows.Add(
+                    false,
+                    f.Name,
+                    f.FullPath,
+                    f.CreatedAt.ToLocalTime().ToString("yyyy-MM-dd HH:mm"),
+                    f.ExpiresAt.ToLocalTime().ToString("yyyy-MM-dd HH:mm"),
+                    f.Status == FolderStatus.Recycled ? "—" : f.RemainingText,
+                    TempFolder.StatusText(f.Status),
+                    string.IsNullOrWhiteSpace(f.LastError) ? string.Empty : f.LastError!);
 
-            if (!string.IsNullOrWhiteSpace(f.LastError))
-            {
-                row.Cells["Status"].ToolTipText = f.LastError;
-                row.Cells["Reason"].ToolTipText = f.LastError;
+                var row = _grid.Rows[idx];
+                row.Tag = f.Id;
+                row.DefaultCellStyle.ForeColor = f.Status switch
+                {
+                    FolderStatus.Active => Theme.Text,
+                    FolderStatus.Expired => Theme.Warning,
+                    FolderStatus.Recycled => Theme.TextMuted,
+                    FolderStatus.Missing => Theme.TextMuted,
+                    FolderStatus.Blocked => Theme.Danger,
+                    FolderStatus.Failed => Theme.Danger,
+                    _ => Theme.Text
+                };
+
+                if (!string.IsNullOrWhiteSpace(f.LastError))
+                {
+                    row.Cells["Status"].ToolTipText = f.LastError;
+                    row.Cells["Reason"].ToolTipText = f.LastError;
+                }
             }
+        }
+        finally
+        {
+            _reloading = false;
         }
 
         var active = _items.Count(i => i.Status == FolderStatus.Active);
         var expired = _items.Count(i => i.Status == FolderStatus.Expired);
         var recycled = _items.Count(i => i.Status == FolderStatus.Recycled);
         var problem = _items.Count(i => i.Status is FolderStatus.Blocked or FolderStatus.Failed or FolderStatus.Missing);
-        _summary.Text = $"共 {_items.Count} 条记录 · 有效 {active} · 已到期 {expired} · 已清理 {recycled} · 需关注 {problem}";
+        _summaryBase = $"共 {_items.Count} 条记录 · 有效 {active} · 已到期 {expired} · 已清理 {recycled} · 需关注 {problem}";
+        UpdateSelectionInfo();
     }
 
-    private TempFolder? GetSelected()
+    /// <summary>更新汇总行中的已勾选数量，以及「全选 / 取消全选」按钮文字。</summary>
+    private void UpdateSelectionInfo()
     {
-        if (_grid.SelectedRows.Count == 0)
+        if (_reloading || _togglingChecks)
         {
-            SetStatus("请先选择一条记录", true);
-            return null;
+            return;
         }
 
-        var id = _grid.SelectedRows[0].Tag as Guid?;
-        var f = _items.FirstOrDefault(x => x.Id == id);
-        if (f is null)
+        var total = _grid.Rows.Count;
+        var checkedCount = CheckedCount();
+        var selectedCount = 0;
+        foreach (DataGridViewRow row in _grid.SelectedRows)
         {
-            SetStatus("记录不存在，请刷新", true);
+            selectedCount++;
         }
 
-        return f;
+        var extra = checkedCount > 0
+            ? $" · 已勾选 {checkedCount} 项"
+            : (selectedCount > 1 ? $" · 已选择 {selectedCount} 项" : string.Empty);
+        _summary.Text = _summaryBase + extra;
+
+        _selectAllBtn.Enabled = !_busy && total > 0;
+        _selectAllBtn.Text = total > 0 && checkedCount == total ? "取消全选" : "全选";
+    }
+
+    private bool IsChecked(DataGridViewRow row) => row.Cells["Pick"].Value is true;
+
+    private List<TempFolder> GetTargets()
+    {
+        var rows = new List<DataGridViewRow>();
+
+        // 优先取勾选项；没有勾选时退回到当前高亮的行（保留单击选中后直接操作的旧习惯）
+        foreach (DataGridViewRow row in _grid.Rows)
+        {
+            if (IsChecked(row))
+            {
+                rows.Add(row);
+            }
+        }
+
+        if (rows.Count == 0)
+        {
+            foreach (DataGridViewRow row in _grid.SelectedRows)
+            {
+                rows.Add(row);
+            }
+        }
+
+        var targets = new List<TempFolder>();
+        foreach (var row in rows.OrderBy(r => r.Index))
+        {
+            if (row.Tag is Guid id)
+            {
+                var f = _items.FirstOrDefault(x => x.Id == id);
+                if (f is not null && !targets.Contains(f))
+                {
+                    targets.Add(f);
+                }
+            }
+        }
+
+        if (targets.Count == 0)
+        {
+            SetStatus("请先勾选或选择至少一条记录", true);
+        }
+
+        return targets;
+    }
+
+    /// <summary>全选 / 取消全选按钮：全部已勾选则清空，否则全部勾选。</summary>
+    internal void ToggleSelectAll()
+    {
+        var total = _grid.Rows.Count;
+        if (total == 0)
+        {
+            SetStatus("列表为空，没有可选择的记录", false);
+            return;
+        }
+
+        var allChecked = CheckedCount() == total;
+        SetAllChecks(!allChecked);
+        SetStatus(allChecked ? "已取消全选" : $"已全选 {total} 项，可执行批量操作", false);
+    }
+
+    private void SetAllChecks(bool value)
+    {
+        if (_grid.Rows.Count == 0)
+        {
+            SetStatus("列表为空，没有可选择的记录", false);
+            return;
+        }
+
+        _togglingChecks = true;
+        try
+        {
+            foreach (DataGridViewRow row in _grid.Rows)
+            {
+                row.Cells["Pick"].Value = value;
+            }
+        }
+        finally
+        {
+            _togglingChecks = false;
+        }
+
+        UpdateSelectionInfo();
     }
 
     private void SetStatus(string message, bool error)
@@ -268,15 +451,19 @@ public sealed class FolderManagerForm : UserControl
         {
             SetStatus(message, false);
         }
+
+        UpdateSelectionInfo();
     }
 
-    private void OpenSelected()
+    private void OpenRow(int rowIndex)
     {
         if (_busy) return;
-        var f = GetSelected();
-        if (f is null) return;
+        if (rowIndex < 0 || rowIndex >= _grid.Rows.Count || _grid.Rows[rowIndex].Tag is not Guid id)
+        {
+            return;
+        }
 
-        if (FolderService.OpenInExplorer(f.Id, out var msg))
+        if (FolderService.OpenInExplorer(id, out var msg))
         {
             SetStatus("已在资源管理器中打开", false);
         }
@@ -286,16 +473,48 @@ public sealed class FolderManagerForm : UserControl
         }
     }
 
+    private void OpenSelected()
+    {
+        if (_busy) return;
+        var targets = GetTargets();
+        if (targets.Count == 0) return;
+
+        var opened = 0;
+        var failed = new List<string>();
+        foreach (var f in targets)
+        {
+            if (FolderService.OpenInExplorer(f.Id, out var msg))
+            {
+                opened++;
+            }
+            else
+            {
+                failed.Add($"· {f.Name}：{msg}");
+            }
+        }
+
+        if (failed.Count == 0)
+        {
+            SetStatus(targets.Count == 1 ? "已在资源管理器中打开" : $"已打开 {opened} 个文件夹", false);
+            return;
+        }
+
+        SetStatus($"已打开 {opened} 个，失败 {failed.Count} 个：{failed[0].TrimStart('·', ' ')}", true);
+        MessageBox.Show(FindForm(),
+            $"已打开 {opened} 个文件夹，{failed.Count} 个未能打开：\n\n{string.Join(Environment.NewLine, failed)}",
+            "打开文件夹", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+    }
+
     private void CopySelectedPath()
     {
         if (_busy) return;
-        var f = GetSelected();
-        if (f is null) return;
+        var targets = GetTargets();
+        if (targets.Count == 0) return;
 
         try
         {
-            Clipboard.SetText(f.FullPath);
-            SetStatus("路径已复制到剪贴板", false);
+            Clipboard.SetText(string.Join(Environment.NewLine, targets.Select(f => f.FullPath)));
+            SetStatus(targets.Count == 1 ? "路径已复制到剪贴板" : $"已复制 {targets.Count} 个路径到剪贴板", false);
         }
         catch (Exception ex)
         {
@@ -306,42 +525,112 @@ public sealed class FolderManagerForm : UserControl
     private void RenewSelected(int days)
     {
         if (_busy) return;
-        var f = GetSelected();
-        if (f is null) return;
+        var targets = GetTargets();
+        if (targets.Count == 0) return;
 
-        var ok = FolderService.Renew(f.Id, days, out var msg);
+        var renewed = 0;
+        var failed = new List<string>();
+        string? lastMessage = null;
+        foreach (var f in targets)
+        {
+            if (FolderService.Renew(f.Id, days, out var msg))
+            {
+                renewed++;
+                lastMessage = msg;
+            }
+            else
+            {
+                failed.Add($"· {f.Name}：{msg}");
+            }
+        }
+
         Reload();
-        SetStatus(msg, !ok);
+        if (failed.Count == 0)
+        {
+            SetStatus(targets.Count == 1 ? lastMessage ?? "已续期" : $"已为 {renewed} 个文件夹续期 {days} 天", false);
+            return;
+        }
+
+        SetStatus($"已续期 {renewed} 个，失败 {failed.Count} 个", true);
+        MessageBox.Show(FindForm(),
+            $"已续期 {renewed} 个文件夹，{failed.Count} 个失败：\n\n{string.Join(Environment.NewLine, failed)}",
+            "续期结果", MessageBoxButtons.OK, MessageBoxIcon.Warning);
     }
 
     private void EditExpiry()
     {
         if (_busy) return;
-        var f = GetSelected();
-        if (f is null) return;
+        var targets = GetTargets();
+        if (targets.Count == 0) return;
 
-        using var dlg = new EditExpiryForm(f);
+        using var dlg = targets.Count == 1
+            ? new EditExpiryForm(targets[0])
+            : new EditExpiryForm(
+                $"将统一修改所选 {targets.Count} 个文件夹的到期时间：",
+                DateTime.Now.AddHours(1));
         if (dlg.ShowDialog(FindForm()) != DialogResult.OK)
         {
             SetStatus("已取消修改", false);
             return;
         }
 
-        var ok = FolderService.UpdateExpiry(f.Id, dlg.SelectedExpiry, out var msg);
+        var updated = 0;
+        var failed = new List<string>();
+        foreach (var f in targets)
+        {
+            if (FolderService.UpdateExpiry(f.Id, dlg.SelectedExpiry, out var msg))
+            {
+                updated++;
+            }
+            else
+            {
+                failed.Add($"· {f.Name}：{msg}");
+            }
+        }
+
         Reload();
-        SetStatus(msg, !ok);
+        var expiryText = dlg.SelectedExpiry.ToString("yyyy-MM-dd HH:mm");
+        if (failed.Count == 0)
+        {
+            SetStatus(targets.Count == 1 ? "有效期已更新" : $"已更新 {updated} 个文件夹的有效期至 {expiryText}", false);
+            return;
+        }
+
+        SetStatus($"已更新 {updated} 个，失败 {failed.Count} 个", true);
+        MessageBox.Show(FindForm(),
+            $"已更新 {updated} 个文件夹的有效期，{failed.Count} 个失败：\n\n{string.Join(Environment.NewLine, failed)}",
+            "修改有效期结果", MessageBoxButtons.OK, MessageBoxIcon.Warning);
     }
 
     private async void DeleteSelected()
     {
         if (_busy) return;
-        var f = GetSelected();
-        if (f is null) return;
+        var targets = GetTargets();
+        if (targets.Count == 0) return;
 
-        var confirm = MessageBox.Show(FindForm(),
-            $"确定要把「{f.Name}」移入回收站吗？\n\n路径：{f.FullPath}\n\n" +
-            "文件夹内容会完整保留在回收站中，可随时恢复。\n" +
-            "如果安全校验未通过，程序会拒绝删除并保留原文件夹。",
+        string confirmText;
+        if (targets.Count == 1)
+        {
+            var f = targets[0];
+            confirmText = $"确定要把「{f.Name}」移入回收站吗？\n\n路径：{f.FullPath}\n\n" +
+                          "文件夹内容会完整保留在回收站中，可随时恢复。\n" +
+                          "如果安全校验未通过，程序会拒绝删除并保留原文件夹。";
+        }
+        else
+        {
+            var names = string.Join(Environment.NewLine,
+                targets.Take(8).Select(f => $"· {f.Name}"));
+            if (targets.Count > 8)
+            {
+                names += Environment.NewLine + $"…另有 {targets.Count - 8} 项";
+            }
+
+            confirmText = $"确定要把所选的 {targets.Count} 个文件夹移入回收站吗？\n\n{names}\n\n" +
+                          "文件夹内容会完整保留在回收站中，可随时恢复。\n" +
+                          "如果某个文件夹安全校验未通过，程序会拒绝删除并保留原文件夹，其余继续处理。";
+        }
+
+        var confirm = MessageBox.Show(FindForm(), confirmText,
             "确认移入回收站", MessageBoxButtons.OKCancel, MessageBoxIcon.Warning);
 
         if (confirm != DialogResult.OK)
@@ -350,20 +639,35 @@ public sealed class FolderManagerForm : UserControl
             return;
         }
 
-        SetBusy(true, $"正在把「{f.Name}」移入回收站，请稍候…");
-        CleanupItemResult item;
+        SetBusy(true, targets.Count == 1
+            ? $"正在把「{targets[0].Name}」移入回收站，请稍候…"
+            : $"正在把 {targets.Count} 个文件夹移入回收站，请稍候…");
+
+        var done = new List<(TempFolder Target, CleanupItemResult Result)>();
         try
         {
-            // 回收站操作涉及 Shell COM，放到后台 STA 线程执行，避免界面假死
-            item = await Task.Run(() => CleanupService.DeleteSingle(f.Id));
+            // 回收站操作涉及 Shell COM，放到后台线程逐个执行，避免界面假死；
+            // 每个文件夹都独立走完整的安全校验与回收站确认，单项失败不影响其余项，也绝不降级为永久删除。
+            await Task.Run(() =>
+            {
+                foreach (var f in targets)
+                {
+                    done.Add((f, CleanupService.DeleteSingle(f.Id)));
+                }
+            });
         }
         catch (Exception ex)
         {
             LogService.Error("手动删除异常", ex);
             SetBusy(false);
             Reload();
-            SetStatus("操作异常，原文件夹已保留：" + ex.Message, true);
-            MessageBox.Show(FindForm(), "操作过程中出现异常，原文件夹已保留：\n\n" + ex.Message,
+            var doneNames = string.Join("、", done.Select(d => d.Target.Name));
+            var untouched = targets.Count - done.Count;
+            SetStatus("操作异常：" + ex.Message + (untouched > 0 ? $"（还有 {untouched} 项未处理，原样保留）" : string.Empty), true);
+            MessageBox.Show(FindForm(),
+                "操作过程中出现异常：" + ex.Message + "\n\n" +
+                (done.Count > 0 ? $"此前已处理：{doneNames}\n\n" : string.Empty) +
+                "尚未处理的文件夹保持原样，不会被永久删除。",
                 "移入回收站失败", MessageBoxButtons.OK, MessageBoxIcon.Error);
             return;
         }
@@ -371,31 +675,59 @@ public sealed class FolderManagerForm : UserControl
         SetBusy(false);
         Reload();
 
-        if (item.Success)
+        var succeeded = done.Where(d => d.Result.Success).Select(d => d.Target).ToList();
+        var failedItems = done.Where(d => !d.Result.Success).ToList();
+
+        if (targets.Count == 1)
         {
-            SetStatus($"「{f.Name}」已移入回收站，可从回收站恢复", false);
+            var f = targets[0];
+            var item = done[0].Result;
+            if (item.Success)
+            {
+                SetStatus($"「{f.Name}」已移入回收站，可从回收站恢复", false);
+                MessageBox.Show(FindForm(),
+                    $"「{f.Name}」已移入回收站。\n\n内容完整保留，可随时从 Windows 回收站还原。",
+                    "已移入回收站", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            }
+            else
+            {
+                SetStatus($"操作未完成，原文件夹已保留：{item.Message}", true);
+                MessageBox.Show(FindForm(),
+                    $"未能把「{f.Name}」移入回收站。\n\n原因：{item.Message}\n\n" +
+                    "原文件夹及其内容完整保留，未做任何改动。",
+                    "移入回收站失败", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+
+            return;
+        }
+
+        if (failedItems.Count == 0)
+        {
+            SetStatus($"已将 {succeeded.Count} 个文件夹移入回收站，可从回收站恢复", false);
             MessageBox.Show(FindForm(),
-                $"「{f.Name}」已移入回收站。\n\n内容完整保留，可随时从 Windows 回收站还原。",
+                $"{succeeded.Count} 个文件夹已移入回收站。\n\n内容完整保留，可随时从 Windows 回收站还原。",
                 "已移入回收站", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            return;
         }
-        else
-        {
-            SetStatus($"操作未完成，原文件夹已保留：{item.Message}", true);
-            MessageBox.Show(FindForm(),
-                $"未能把「{f.Name}」移入回收站。\n\n原因：{item.Message}\n\n" +
-                "原文件夹及其内容完整保留，未做任何改动。",
-                "移入回收站失败", MessageBoxButtons.OK, MessageBoxIcon.Error);
-        }
+
+        var detail = string.Join(Environment.NewLine,
+            failedItems.Select(d => $"· {d.Target.Name}：{d.Result.Message}"));
+        SetStatus($"已移入回收站 {succeeded.Count} 个，失败 {failedItems.Count} 个（失败项原文件夹已保留）", true);
+        MessageBox.Show(FindForm(),
+            $"已移入回收站 {succeeded.Count} 个文件夹，{failedItems.Count} 个未能移动（原文件夹均已保留，未做任何改动）：\n\n{detail}",
+            "移入回收站完成（有失败项）", MessageBoxButtons.OK, MessageBoxIcon.Warning);
     }
 
     private void RemoveRecordOnly()
     {
         if (_busy) return;
-        var f = GetSelected();
-        if (f is null) return;
+        var targets = GetTargets();
+        if (targets.Count == 0) return;
 
-        var confirm = MessageBox.Show(FindForm(),
-            $"仅从列表中移除「{f.Name}」的记录？\n\n磁盘上的文件夹不会被删除、移动或修改。",
+        var confirmText = targets.Count == 1
+            ? $"仅从列表中移除「{targets[0].Name}」的记录？\n\n磁盘上的文件夹不会被删除、移动或修改。"
+            : $"仅从列表中移除所选 {targets.Count} 条记录？\n\n磁盘上的文件夹不会被删除、移动或修改。";
+        var confirm = MessageBox.Show(FindForm(), confirmText,
             "确认移除记录", MessageBoxButtons.OKCancel, MessageBoxIcon.Question);
 
         if (confirm != DialogResult.OK)
@@ -404,9 +736,33 @@ public sealed class FolderManagerForm : UserControl
             return;
         }
 
-        var ok = FolderService.RemoveRecord(f.Id, out var msg);
+        var removed = 0;
+        var failed = new List<string>();
+        foreach (var f in targets)
+        {
+            if (FolderService.RemoveRecord(f.Id, out var msg))
+            {
+                removed++;
+            }
+            else
+            {
+                failed.Add($"· {f.Name}：{msg}");
+            }
+        }
+
         Reload();
-        SetStatus(msg, !ok);
+        if (failed.Count == 0)
+        {
+            SetStatus(targets.Count == 1
+                ? "记录已移除，磁盘上的文件夹未做任何改动"
+                : $"已移除 {removed} 条记录，磁盘上的文件夹未做任何改动", false);
+            return;
+        }
+
+        SetStatus($"已移除 {removed} 条，失败 {failed.Count} 条", true);
+        MessageBox.Show(FindForm(),
+            $"已移除 {removed} 条记录，{failed.Count} 条失败：\n\n{string.Join(Environment.NewLine, failed)}",
+            "移除记录结果", MessageBoxButtons.OK, MessageBoxIcon.Warning);
     }
 
     private async void RunCleanupNow()
@@ -485,6 +841,12 @@ public sealed class EditExpiryForm : Form
     public DateTimeOffset SelectedExpiry { get; private set; }
 
     public EditExpiryForm(TempFolder folder)
+        : this($"「{folder.Name}」\n当前到期：{folder.ExpiresAt.ToLocalTime():yyyy-MM-dd HH:mm}",
+            folder.ExpiresAt.ToLocalTime().DateTime)
+    {
+    }
+
+    public EditExpiryForm(string heading, DateTime pickerValue)
     {
         Text = "修改有效期";
         Icon = IconService.AppIcon;
@@ -509,7 +871,7 @@ public sealed class EditExpiryForm : Form
 
         root.Controls.Add(new Label
         {
-            Text = $"「{folder.Name}」\n当前到期：{folder.ExpiresAt.ToLocalTime():yyyy-MM-dd HH:mm}",
+            Text = heading,
             ForeColor = Theme.TextMuted,
             Font = Theme.SmallFont,
             AutoSize = true,
@@ -562,7 +924,7 @@ public sealed class EditExpiryForm : Form
             Width = 180,
             Font = Theme.BaseFont,
             Margin = new Padding(16, 0, 0, 0),
-            Value = folder.ExpiresAt.ToLocalTime().DateTime
+            Value = pickerValue
         };
         _picker.ValueChanged += (_, _) => UpdatePreview();
         row.Controls.Add(_picker);

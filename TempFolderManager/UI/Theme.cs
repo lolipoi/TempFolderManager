@@ -156,6 +156,9 @@ public static class Theme
         grid.ColumnHeadersBorderStyle = DataGridViewHeaderBorderStyle.None;
         grid.ColumnHeadersDefaultCellStyle.BackColor = SurfaceAlt;
         grid.ColumnHeadersDefaultCellStyle.ForeColor = TextMuted;
+        // 表头选中态与普通态保持一致：不使用默认的蓝色高亮
+        grid.ColumnHeadersDefaultCellStyle.SelectionBackColor = SurfaceAlt;
+        grid.ColumnHeadersDefaultCellStyle.SelectionForeColor = TextMuted;
         grid.ColumnHeadersDefaultCellStyle.Font = BoldFont;
         grid.ColumnHeadersDefaultCellStyle.Padding = new Padding(8, 6, 8, 6);
         grid.ColumnHeadersHeight = 36;
@@ -174,7 +177,7 @@ public static class Theme
         grid.AllowUserToResizeRows = false;
         grid.ReadOnly = true;
         grid.SelectionMode = DataGridViewSelectionMode.FullRowSelect;
-        grid.MultiSelect = false;
+        grid.MultiSelect = true;
         grid.AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill;
     }
 
