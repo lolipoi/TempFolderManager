@@ -391,6 +391,9 @@ public sealed class CreateFolderForm : Form
                 }
             }
 
+            // 创建成功后检查自动清理计划任务是否已注册并开启；未生效时弹窗（确认/不再提醒/取消）
+            TaskReminderService.PromptAfterCreate(this, _config);
+
             DialogResult = DialogResult.OK;
             Close();
         }

@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Text;
+using System.Xml.Linq;
 
 namespace TempFolderManager.Services;
 
@@ -8,6 +9,38 @@ public sealed class TaskOperationResult
     public bool Success { get; init; }
     public string Message { get; init; } = string.Empty;
     public bool RequiresAdmin { get; init; }
+}
+
+/// <summary>单个自动清理计划任务的真实状态。</summary>
+public enum ScheduledTaskState
+{
+    /// <summary>任务不存在（尚未注册）。</summary>
+    Missing,
+
+    /// <summary>任务存在但已被禁用（任务本身或触发器）。</summary>
+    Disabled,
+
+    /// <summary>任务已注册且处于启用状态。</summary>
+    Enabled
+}
+
+/// <summary>两个自动清理计划任务的整体状态。</summary>
+public sealed class ScheduledTaskStatus
+{
+    public ScheduledTaskState Hourly { get; init; }
+    public ScheduledTaskState Logon { get; init; }
+
+    /// <summary>「每小时清理」与「登录检查」两个任务都已注册并开启。</summary>
+    public bool IsFullyActive => Hourly == ScheduledTaskState.Enabled && Logon == ScheduledTaskState.Enabled;
+
+    public string Detail => $"每小时清理任务：{Describe(Hourly)}；登录检查任务：{Describe(Logon)}";
+
+    public static string Describe(ScheduledTaskState state) => state switch
+    {
+        ScheduledTaskState.Enabled => "已开启",
+        ScheduledTaskState.Disabled => "已被禁用",
+        _ => "未安装"
+    };
 }
 
 /// <summary>
@@ -22,12 +55,22 @@ public static class ScheduledTaskService
 
     private const string TaskNamespace = "http://schemas.microsoft.com/windows/2004/02/mit/task";
 
+    /// <summary>两个计划任务都已注册且处于启用状态时返回 true；detail 描述各自状态。</summary>
     public static bool IsInstalled(out string detail)
     {
-        var hourly = TaskExists(HourlyTaskName);
-        var logon = TaskExists(LogonTaskName);
-        detail = $"每小时清理任务：{(hourly ? "已安装" : "未安装")}；登录检查任务：{(logon ? "已安装" : "未安装")}";
-        return hourly && logon;
+        var status = GetStatus();
+        detail = status.Detail;
+        return status.IsFullyActive;
+    }
+
+    /// <summary>只读查询两个自动清理计划任务是否存在且已开启。</summary>
+    public static ScheduledTaskStatus GetStatus()
+    {
+        return new ScheduledTaskStatus
+        {
+            Hourly = GetTaskState(HourlyTaskName),
+            Logon = GetTaskState(LogonTaskName)
+        };
     }
 
     public static bool TaskExists(string taskName)
@@ -40,6 +83,84 @@ public static class ScheduledTaskService
         catch
         {
             return false;
+        }
+    }
+
+    /// <summary>
+    /// 读取单个计划任务的真实状态：未安装 / 已被禁用 / 已开启。
+    /// 通过 schtasks /Query /XML 判断启用状态（只看结构字段，不受系统语言影响）。
+    /// </summary>
+    public static ScheduledTaskState GetTaskState(string taskName)
+    {
+        try
+        {
+            var (code, stdout, _) = RunSchtasks("/Query", "/TN", taskName, "/XML");
+            if (code != 0 || string.IsNullOrWhiteSpace(stdout))
+            {
+                return ScheduledTaskState.Missing;
+            }
+
+            var start = stdout.IndexOf("<Task", StringComparison.Ordinal);
+            if (start < 0)
+            {
+                return ScheduledTaskState.Missing;
+            }
+
+            return ParseTaskXmlState(stdout[start..]);
+        }
+        catch
+        {
+            return ScheduledTaskState.Missing;
+        }
+    }
+
+    /// <summary>
+    /// 解析任务计划程序导出的 XML 判断启用状态。
+    /// 注意：任务启用时导出的 XML 不含 &lt;Enabled&gt; 节点（架构默认值为 true），
+    /// 任务被禁用时 &lt;Settings&gt; 下才会出现 &lt;Enabled&gt;false&lt;/Enabled&gt;。
+    /// </summary>
+    internal static ScheduledTaskState ParseTaskXmlState(string taskXml)
+    {
+        try
+        {
+            var doc = XDocument.Parse(taskXml);
+            var root = doc.Root;
+            if (root is null)
+            {
+                return ScheduledTaskState.Enabled;
+            }
+
+            XNamespace ns = TaskNamespace;
+            var settingsEnabled = root.Element(ns + "Settings")?.Element(ns + "Enabled")?.Value?.Trim();
+            if (string.Equals(settingsEnabled, "false", StringComparison.OrdinalIgnoreCase))
+            {
+                return ScheduledTaskState.Disabled;
+            }
+
+            // 触发器全部被单独禁用时，任务同样不会被触发
+            var triggers = root.Element(ns + "Triggers")?.Elements().ToList();
+            if (triggers is { Count: > 0 })
+            {
+                var anyEnabled = triggers.Any(t =>
+                {
+                    var enabled = t.Element(ns + "Enabled")?.Value?.Trim();
+                    return enabled is null || !string.Equals(enabled, "false", StringComparison.OrdinalIgnoreCase);
+                });
+
+                if (!anyEnabled)
+                {
+                    return ScheduledTaskState.Disabled;
+                }
+            }
+
+            return ScheduledTaskState.Enabled;
+        }
+        catch
+        {
+            // 解析失败时退回文本判断：明确的 false 视为禁用，否则按已开启处理（任务确实存在）
+            return taskXml.Contains("<Enabled>false</Enabled>", StringComparison.OrdinalIgnoreCase)
+                ? ScheduledTaskState.Disabled
+                : ScheduledTaskState.Enabled;
         }
     }
 

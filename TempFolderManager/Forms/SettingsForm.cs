@@ -4,18 +4,18 @@ using TempFolderManager.UI;
 
 namespace TempFolderManager.Forms;
 
-/// <summary>自动清理、通知与右键菜单的设置界面。</summary>
+/// <summary>自动清理、通知与外观的设置界面（右键菜单在左侧独立的「右键菜单」页管理）。</summary>
 public sealed class SettingsForm : UserControl
 {
     private readonly AppConfig _config;
 
-    private CheckBox _autoCleanup = null!;
     private NumericUpDown _interval = null!;
+    private CheckBox _remindTask = null!;
     private CheckBox _notifyCreate = null!;
     private CheckBox _notifyCleanup = null!;
     private CheckBox _darkTheme = null!;
     private Label _taskStatus = null!;
-    private Label _menuStatus = null!;
+    private Label _identityStatus = null!;
     private Label _message = null!;
 
     /// <summary>需要随窗口宽度自动换行的文字标签。</summary>
@@ -59,7 +59,7 @@ public sealed class SettingsForm : UserControl
 
         root.Controls.Add(new Label
         {
-            Text = "自动清理与集成设置",
+            Text = "自动清理、通知与外观设置",
             Font = Theme.TitleFont,
             ForeColor = Theme.Text,
             AutoSize = true,
@@ -79,18 +79,19 @@ public sealed class SettingsForm : UserControl
 
         c1.Controls.Add(Theme.MakeLabel("自动清理（Windows 任务计划程序）", bold: true));
 
-        _autoCleanup = MakeCheck("启用自动清理：到期文件夹自动移入回收站");
-        _autoCleanup.Checked = _config.AutoCleanupEnabled;
-        c1.Controls.Add(_autoCleanup);
+        // 自动清理不再有独立的「启用」复选框：是否生效完全由 Windows 计划任务的真实状态决定，
+        // 用下方「保存并安装计划任务 / 卸载计划任务」按钮操作，任务状态直接显示在卡片底部。
+        // 原复选框只是配置镜像，勾选了却没安装任务时反而误导，v1.0.6 移除。
+        c1.Controls.Add(MakeWrapLabel("到期文件夹自动移入回收站（可随时从回收站还原）", muted: true));
 
-        // 「登录后立即检查一次」不再是独立开关：启用自动清理即包含登录后检查 + 按间隔循环，
+        // 「登录后立即检查一次」不再是独立开关：安装计划任务即包含登录后检查 + 按间隔循环，
         // 避免两个复选框描述同一件事、还可以出现「启用清理但不登录检查」的别扭组合。
         var intervalRow = new FlowLayoutPanel
         {
             AutoSize = true,
             FlowDirection = FlowDirection.LeftToRight,
             WrapContents = false,
-            Margin = new Padding(24, 6, 0, 4)
+            Margin = new Padding(0, 2, 0, 4)
         };
         intervalRow.Controls.Add(Theme.MakeLabel("登录 Windows 后立即检查一次，之后每", muted: true));
         _interval = new NumericUpDown
@@ -107,6 +108,13 @@ public sealed class SettingsForm : UserControl
         intervalRow.Controls.Add(_interval);
         intervalRow.Controls.Add(Theme.MakeLabel("小时检查一次", muted: true));
         c1.Controls.Add(intervalRow);
+
+        // 创建后检查计划任务并提醒：点击过提醒框的「不再提醒」后，勾选此处即可恢复
+        _remindTask = MakeCheck("创建临时文件夹后，若计划任务未开启则提醒");
+        _remindTask.Margin = new Padding(0, 6, 0, 2);
+        _remindTask.Checked = !_config.SuppressTaskReminder;
+        _remindTask.CheckedChanged += (_, _) => OnRemindTaskChanged();
+        c1.Controls.Add(_remindTask);
 
         var btnRow1 = new FlowLayoutPanel
         {
@@ -126,7 +134,7 @@ public sealed class SettingsForm : UserControl
         btnRow1.Controls.Add(removeBtn);
 
         var runNowBtn = Theme.MakeButton("立即执行一次清理");
-        runNowBtn.Width = 138;
+        runNowBtn.Width = 156;
         runNowBtn.Click += (_, _) => RunNow();
         btnRow1.Controls.Add(runNowBtn);
         c1.Controls.Add(btnRow1);
@@ -136,6 +144,7 @@ public sealed class SettingsForm : UserControl
         c1.Controls.Add(_taskStatus);
 
         c1.Controls.Add(MakeWrapLabel(
+            "自动清理是否生效以上方任务状态为准：点击「保存并安装计划任务」启用并安装，点「卸载计划任务」关闭。" +
             "清理由计划任务独立执行，主程序无需保持运行；任务以当前用户身份运行，不需要管理员权限。",
             muted: true));
         root.Controls.Add(card1);
@@ -164,55 +173,11 @@ public sealed class SettingsForm : UserControl
             RefreshStatus();
         };
         c2.Controls.Add(identityBtn);
+
+        _identityStatus = MakeWrapLabel(string.Empty, muted: true);
+        _identityStatus.Margin = new Padding(0, 2, 0, 0);
+        c2.Controls.Add(_identityStatus);
         root.Controls.Add(card2);
-
-        // ---- 右键菜单 ----
-        // 卡片用自增高的 TableLayoutPanel：Panel + Dock=Top 子控件在 AutoSize 下会塌成 0 高
-        var c3 = Theme.MakeCardLayout();
-        var card3 = c3;
-
-        c3.Controls.Add(Theme.MakeLabel("右键菜单集成", bold: true));
-        c3.Controls.Add(MakeWrapLabel(
-            "注册位置：桌面空白处、文件夹窗口背景、文件夹本身。全部写入当前用户注册表，不需要管理员权限。",
-            muted: true));
-
-        var btnRow3 = new FlowLayoutPanel
-        {
-            AutoSize = true,
-            FlowDirection = FlowDirection.LeftToRight,
-            WrapContents = false,
-            Margin = new Padding(0, 8, 0, 6)
-        };
-        var installMenu = Theme.MakeButton("安装右键菜单", primary: true);
-        installMenu.Width = 128;
-        installMenu.Click += (_, _) =>
-        {
-            var r = ContextMenuService.Install();
-            SetMessage(r.Message, !r.Success);
-            RefreshStatus();
-        };
-        btnRow3.Controls.Add(installMenu);
-
-        var uninstallMenu = Theme.MakeButton("卸载右键菜单", danger: true);
-        uninstallMenu.Width = 128;
-        uninstallMenu.Click += (_, _) =>
-        {
-            var r = ContextMenuService.Uninstall();
-            SetMessage(r.Message, !r.Success);
-            RefreshStatus();
-        };
-        btnRow3.Controls.Add(uninstallMenu);
-        c3.Controls.Add(btnRow3);
-
-        _menuStatus = MakeWrapLabel(string.Empty, muted: true);
-        _menuStatus.Margin = new Padding(0, 2, 0, 0);
-        c3.Controls.Add(_menuStatus);
-
-        c3.Controls.Add(MakeWrapLabel(
-            "说明：Windows 11 的新式右键菜单只显示实现了 IExplorerCommand 的 Shell 扩展，" +
-            "传统注册表菜单项会出现在「显示更多选项」中，这是系统行为限制。",
-            warning: true));
-        root.Controls.Add(card3);
 
         // ---- 外观 ----
         // 卡片用自增高的 TableLayoutPanel：Panel + Dock=Top 子控件在 AutoSize 下会塌成 0 高
@@ -232,7 +197,7 @@ public sealed class SettingsForm : UserControl
     }
 
     // ---- 供自检 / 布局测试读取的只读入口 ----
-    internal CheckBox AutoCleanupCheckBox => _autoCleanup;
+    internal CheckBox RemindTaskCheckBox => _remindTask;
     internal Label MessageLabel => _message;
 
     /// <summary>创建会自动换行、宽度随容器自适应的文字标签。</summary>
@@ -282,9 +247,9 @@ public sealed class SettingsForm : UserControl
         ScheduledTaskService.IsInstalled(out var taskDetail);
         _taskStatus.Text = taskDetail;
 
-        ContextMenuService.IsInstalled(out var menuDetail);
-        var identity = NotificationService.IdentityRegistered ? "通知身份已注册" : "通知身份未注册";
-        _menuStatus.Text = $"右键菜单：{menuDetail}；{identity}";
+        _identityStatus.Text = NotificationService.IdentityRegistered
+            ? "通知身份：已注册"
+            : "通知身份：未注册";
 
         StatusChanged?.Invoke();
     }
@@ -295,15 +260,21 @@ public sealed class SettingsForm : UserControl
         _message.ForeColor = error ? Theme.Danger : Theme.Success;
     }
 
+    private void OnRemindTaskChanged()
+    {
+        _config.SuppressTaskReminder = !_remindTask.Checked;
+        ConfigService.Save(_config);
+        SetMessage(_remindTask.Checked
+            ? "已恢复提醒：创建临时文件夹后会检查计划任务状态"
+            : "已关闭提醒：创建临时文件夹后不再提示（重新勾选即可恢复）", false);
+    }
+
     private void SaveAndInstallTasks()
     {
-        // 这个按钮的语义就是「保存并安装计划任务」：
-        // 无论「启用自动清理」之前是否勾选，点击它都应当启用并安装任务，
-        // 绝不能因为复选框默认未勾选就反过来把已有任务卸载掉。
-        // 需要关闭自动清理时使用旁边的「卸载计划任务」。
-        _autoCleanup.Checked = true;
-        _config.AutoCleanupEnabled = true;
+        // 这个按钮的语义就是「启用并安装计划任务」：
+        // 点击它始终启用并安装两个计划任务；需要关闭自动清理时使用旁边的「卸载计划任务」。
         _config.CleanupIntervalHours = (int)_interval.Value;
+        _config.SuppressTaskReminder = !_remindTask.Checked;
         _config.NotifyOnCreate = _notifyCreate.Checked;
         _config.NotifyOnCleanup = _notifyCleanup.Checked;
         _config.DarkTheme = _darkTheme.Checked;
@@ -345,8 +316,6 @@ public sealed class SettingsForm : UserControl
             r = new TaskOperationResult { Success = false, Message = "卸载计划任务异常：" + ex.Message };
         }
 
-        _config.AutoCleanupEnabled = false;
-        _autoCleanup.Checked = false;
         ConfigService.Save(_config);
         SetMessage(r.Message, !r.Success);
         RefreshStatus();
@@ -356,6 +325,7 @@ public sealed class SettingsForm : UserControl
     {
         // 立即执行前先把界面上的选项落盘，避免用到旧的 _config 值
         _config.CleanupIntervalHours = (int)_interval.Value;
+        _config.SuppressTaskReminder = !_remindTask.Checked;
         _config.NotifyOnCreate = _notifyCreate.Checked;
         _config.NotifyOnCleanup = _notifyCleanup.Checked;
         _config.DarkTheme = _darkTheme.Checked;

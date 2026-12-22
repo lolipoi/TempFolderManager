@@ -12,10 +12,12 @@ public sealed class ContextMenuResult
 /// <summary>
 /// 右键菜单集成（注册表，HKCU，无需管理员权限）。
 ///
-/// 覆盖位置：
-///   1. 桌面空白处：HKCU\Software\Classes\DesktopBackground\Shell
-///   2. 文件夹窗口背景：HKCU\Software\Classes\Directory\Background\shell
-///   3. 文件夹本身（附加）：HKCU\Software\Classes\Directory\shell
+/// 覆盖位置（共 4 个菜单项）：
+///   1. 桌面空白处：HKCU\Software\Classes\DesktopBackground\Shell（新建、管理）
+///   2. 文件夹窗口背景：HKCU\Software\Classes\Directory\Background\shell（新建、管理）
+///
+/// v1.0.6 起不再注册「文件夹本身」位置的「在此文件夹中新建临时文件夹」；
+/// 旧版本可能已写入该键，安装 / 卸载时会自动清理（见 LegacyEntries）。
 ///
 /// 限制说明：Windows 11 的新式右键菜单只显示实现了 IExplorerCommand 的
 /// Shell 扩展（需注册进程外 COM 服务器），传统注册表项会出现在
@@ -39,10 +41,25 @@ public static class ContextMenuService
         new Entry("TempFolderManager.Manage", "管理临时文件夹", "--manage", "DesktopBackground", IconKind.Manage),
 
         new Entry("TempFolderManager.New", "新建临时文件夹", "--create", "DirectoryBackground", IconKind.NewFolder),
-        new Entry("TempFolderManager.Manage", "管理临时文件夹", "--manage", "DirectoryBackground", IconKind.Manage),
-
-        new Entry("TempFolderManager.New", "在此文件夹中新建临时文件夹", "--create", "Directory", IconKind.NewFolder)
+        new Entry("TempFolderManager.Manage", "管理临时文件夹", "--manage", "DirectoryBackground", IconKind.Manage)
     };
+
+    /// <summary>
+    /// 旧版本（≤ v1.0.5）曾注册在「文件夹本身」位置的菜单项。
+    /// 现在不再注册，但旧版本可能已留下注册表键；安装与卸载时都会删除本程序自己的这个键。
+    /// </summary>
+    private static readonly (string KeyName, string Location)[] LegacyEntries =
+    {
+        ("TempFolderManager.New", "Directory")
+    };
+
+    /// <summary>供自检读取的只读入口：当前声明的注册项（不访问注册表）。</summary>
+    internal static IReadOnlyList<(string Location, string MenuText)> DeclaredEntries()
+        => BuildEntries().Select(e => (e.Location, e.MenuText)).ToList();
+
+    /// <summary>供自检读取的只读入口：需要保留清理的旧版遗留位置。</summary>
+    internal static IReadOnlyList<string> DeclaredLegacyLocations()
+        => LegacyEntries.Select(x => x.Location).ToList();
 
     private static string GetParentKeyPath(string location) => location switch
     {
@@ -86,6 +103,65 @@ public static class ContextMenuService
         return installed == total;
     }
 
+    /// <summary>是否还存在旧版本遗留在「文件夹本身」位置的菜单项。</summary>
+    public static bool HasLegacyEntry(out string detail)
+    {
+        var found = new List<string>();
+        foreach (var (keyName, location) in LegacyEntries)
+        {
+            try
+            {
+                using var parent = Registry.CurrentUser.OpenSubKey(GetParentKeyPath(location));
+                using var existing = parent?.OpenSubKey(keyName);
+                if (existing is not null)
+                {
+                    found.Add($@"{GetParentKeyPath(location)}\{keyName}");
+                }
+            }
+            catch
+            {
+                // 忽略
+            }
+        }
+
+        detail = string.Join("；", found);
+        return found.Count > 0;
+    }
+
+    /// <summary>删除本程序旧版本遗留的注册表键（只删自己的 TempFolderManager.* 键）。</summary>
+    private static int RemoveLegacyEntries()
+    {
+        var removed = 0;
+        foreach (var (keyName, location) in LegacyEntries)
+        {
+            try
+            {
+                using var parent = Registry.CurrentUser.OpenSubKey(GetParentKeyPath(location), writable: true);
+                if (parent is null)
+                {
+                    continue;
+                }
+
+                using (var existing = parent.OpenSubKey(keyName))
+                {
+                    if (existing is null)
+                    {
+                        continue;
+                    }
+                }
+
+                parent.DeleteSubKeyTree(keyName, throwOnMissingSubKey: false);
+                removed++;
+            }
+            catch (Exception ex)
+            {
+                LogService.Warn($"清理旧版右键菜单遗留项失败：{GetParentKeyPath(location)}\\{keyName}：{ex.Message}");
+            }
+        }
+
+        return removed;
+    }
+
     public static ContextMenuResult Install()
     {
         if (string.IsNullOrWhiteSpace(AppInfo.ExePath) || !File.Exists(AppInfo.ExePath))
@@ -95,6 +171,9 @@ public static class ContextMenuService
 
         // 先把菜单图标释放到数据目录，注册表的 Icon 值需要指向真实存在的 .ico 文件
         var iconProblem = IconService.EnsureMenuIcons();
+
+        // 清除旧版本遗留在「文件夹本身」位置的菜单项
+        var legacyRemoved = RemoveLegacyEntries();
 
         var errors = new List<string>();
         var count = 0;
@@ -144,11 +223,12 @@ public static class ContextMenuService
             };
         }
 
-        LogService.Info($"右键菜单安装成功，共 {count} 项");
+        LogService.Info($"右键菜单安装成功，共 {count} 项" + (legacyRemoved > 0 ? $"，并清理旧版遗留 {legacyRemoved} 项" : string.Empty));
         return new ContextMenuResult
         {
             Success = true,
             Message = $"已成功注册 {count} 个右键菜单项。Windows 11 请在右键菜单中点击「显示更多选项」查看。"
+                      + (legacyRemoved > 0 ? $"已清除旧版遗留的 {legacyRemoved} 项。「文件夹本身」右键不再显示本程序菜单。" : string.Empty)
                       + (iconProblem.Length > 0 ? $"（图标未能加载：{iconProblem}）" : string.Empty)
         };
     }
@@ -205,6 +285,9 @@ public static class ContextMenuService
                 errors.Add($"{GetVerbKeyPath(e)}：{ex.Message}");
             }
         }
+
+        // 旧版本遗留在「文件夹本身」位置的菜单项不属于当前注册项，但卸载时一并清理
+        removed += RemoveLegacyEntries();
 
         if (errors.Count > 0)
         {

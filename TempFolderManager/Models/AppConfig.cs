@@ -10,18 +10,22 @@ public sealed class AppConfig
     /// <summary>默认有效期（天）。</summary>
     public int DefaultValidDays { get; set; } = 7;
 
-    /// <summary>是否启用计划任务自动清理。</summary>
-    public bool AutoCleanupEnabled { get; set; } = true;
-
     /// <summary>
-    /// 自动清理间隔（小时）。启用自动清理时，登录 Windows 后立即检查一次并始终安装登录检查任务，
-    /// 因此不再单独保留「登录后检查」开关。
+    /// 自动清理间隔（小时）。自动清理是否生效只以 Windows 计划任务的真实状态为准
+    /// （由设置页的「保存并安装计划任务 / 卸载计划任务」按钮操作），不再保存「启用」开关，
+    /// 登录 Windows 后立即检查一次，因此也不单独保留「登录后检查」开关。
     /// </summary>
     public int CleanupIntervalHours { get; set; } = 1;
 
     public bool NotifyOnCreate { get; set; } = true;
 
     public bool NotifyOnCleanup { get; set; } = true;
+
+    /// <summary>
+    /// 为 true 时，创建临时文件夹后不再弹窗提醒「计划任务未开启」。
+    /// 可在「自动清理设置」页面重新勾选恢复提醒。
+    /// </summary>
+    public bool SuppressTaskReminder { get; set; }
 
     /// <summary>是否使用深色主题。</summary>
     public bool DarkTheme { get; set; }

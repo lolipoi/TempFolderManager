@@ -33,6 +33,8 @@ public static class SelfTest
             TestJsonAtomicWrite();
             TestIcons();
             TestSettingsUiState();
+            TestContextMenuDefinitions();
+            TestTaskReminderLogic();
             TestRejectDangerousPaths();
             TestExeDirectoryRules();
             TestCreateWithPreset();
@@ -174,9 +176,9 @@ public static class SelfTest
     }
 
     /// <summary>
-    /// 回归测试：设置页「启用自动清理」复选框必须反映已保存的配置。
-    /// 曾漏掉初始化导致复选框恒为未勾选，点「保存并安装计划任务」时反而走入关闭/卸载分支，
-    /// 表现为点击后毫无反应、任务始终装不上。
+    /// 回归测试：设置页不再保留冗余的「启用自动清理」复选框。
+    /// 自动清理是否生效只由 Windows 计划任务的真实状态决定（「保存并安装计划任务 / 卸载计划任务」按钮操作），
+    /// 原复选框只是配置镜像，勾选了却没装任务时反而误导，v1.0.6 已移除。
     /// </summary>
     private static void TestSettingsUiState()
     {
@@ -185,25 +187,156 @@ public static class SelfTest
             ApplicationConfiguration.Initialize();
             Application.SetDefaultFont(UI.Theme.BaseFont);
 
-            ConfigService.Save(new AppConfig { AutoCleanupEnabled = true, Presets = AppConfig.DefaultPresets() });
-            using (var form = new Forms.SettingsForm())
-            {
-                var cb = form.AutoCleanupCheckBox;
-                Record("设置页“启用自动清理”复选框与配置一致（开启）", cb.Checked,
-                    $"配置 AutoCleanupEnabled={ConfigService.Load().AutoCleanupEnabled}，复选框={cb.Checked}");
-            }
+            ConfigService.Save(new AppConfig { Presets = AppConfig.DefaultPresets() });
+            using var form = new Forms.SettingsForm();
+            var boxes = new List<CheckBox>();
+            CollectCheckBoxes(form, boxes);
+            var legacy = boxes.Any(b => b.Text.Contains("启用自动清理", StringComparison.Ordinal));
+            var hasRemind = boxes.Any(b => ReferenceEquals(b, form.RemindTaskCheckBox));
+            Record("设置页已移除冗余的“启用自动清理”复选框（状态以计划任务为准）",
+                !legacy && hasRemind,
+                $"复选框共 {boxes.Count} 个：{string.Join(" / ", boxes.Select(b => b.Text))}；保留提醒开关={hasRemind}");
 
-            ConfigService.Save(new AppConfig { AutoCleanupEnabled = false, Presets = AppConfig.DefaultPresets() });
-            using (var form = new Forms.SettingsForm())
-            {
-                var cb = form.AutoCleanupCheckBox;
-                Record("设置页“启用自动清理”复选框与配置一致（关闭）", !cb.Checked,
-                    $"配置 AutoCleanupEnabled={ConfigService.Load().AutoCleanupEnabled}，复选框={cb.Checked}");
-            }
+            // v1.0.6：右键菜单只在左侧独立的「右键菜单」页管理，设置页不再重复出现集成卡片
+            var texts = new List<string>();
+            CollectControlTexts(form, texts);
+            var dupMenuCard = texts.Any(t => t.Contains("右键菜单集成", StringComparison.Ordinal)) ||
+                              texts.Any(t => t is "安装右键菜单" or "卸载右键菜单");
+            var hasIdentity = texts.Any(t => t.StartsWith("通知身份：", StringComparison.Ordinal));
+            Record("设置页不再重复显示“右键菜单集成”卡片，并保留通知身份状态",
+                !dupMenuCard && hasIdentity,
+                $"含右键菜单集成卡片={dupMenuCard}；显示通知身份状态={hasIdentity}");
         }
         catch (Exception ex)
         {
-            Record("设置页“启用自动清理”复选框与配置一致", false, ex.Message);
+            Record("设置页已移除冗余的“启用自动清理”复选框", false, ex.Message);
+        }
+    }
+
+    private static void CollectControlTexts(Control root, List<string> result)
+    {
+        foreach (Control c in root.Controls)
+        {
+            if (!string.IsNullOrEmpty(c.Text))
+            {
+                result.Add(c.Text);
+            }
+
+            CollectControlTexts(c, result);
+        }
+    }
+
+    /// <summary>
+    /// v1.0.6：右键菜单只保留桌面空白处（2 项）与文件夹窗口背景（2 项），共 4 项；
+    /// 不再注册「文件夹本身」位置的项，但保留旧版遗留键的清理逻辑，避免升级后残留。
+    /// </summary>
+    private static void TestContextMenuDefinitions()
+    {
+        try
+        {
+            var entries = ContextMenuService.DeclaredEntries();
+            var locations = entries.Select(e => e.Location).Distinct().ToList();
+            var noFolderSelf = !locations.Contains("Directory", StringComparer.Ordinal);
+            var count4 = entries.Count == 4;
+            var legacyKept = ContextMenuService.DeclaredLegacyLocations().Contains("Directory");
+            Record("右键菜单只注册桌面空白处与文件夹窗口背景共 4 项，并保留旧版「文件夹本身」项的清理",
+                count4 && noFolderSelf && legacyKept,
+                $"项数={entries.Count}；位置={string.Join(" + ", locations)}；旧版遗留清理={legacyKept}");
+        }
+        catch (Exception ex)
+        {
+            Record("右键菜单注册项定义", false, ex.Message);
+        }
+    }
+
+    private static void CollectCheckBoxes(Control root, List<CheckBox> result)
+    {
+        foreach (Control c in root.Controls)
+        {
+            if (c is CheckBox cb)
+            {
+                result.Add(cb);
+            }
+
+            CollectCheckBoxes(c, result);
+        }
+    }
+
+    /// <summary>
+    /// 回归测试：创建临时文件夹后的计划任务检查与提醒。
+    /// 覆盖：是否需要提醒的判定、计划任务 XML 启用状态解析、不存在的任务判定、
+    /// 配置持久化以及设置页「恢复提醒」勾选框联动。
+    /// </summary>
+    private static void TestTaskReminderLogic()
+    {
+        try
+        {
+            var normal = new AppConfig();
+            var suppressed = new AppConfig { SuppressTaskReminder = true };
+            var remindWhenInactive = TaskReminderService.ShouldRemind(normal, tasksActive: false);
+            var quietWhenActive = !TaskReminderService.ShouldRemind(normal, tasksActive: true);
+            var quietWhenSuppressed = !TaskReminderService.ShouldRemind(suppressed, tasksActive: false);
+            Record("计划任务未开启时提醒，已开启或已关闭提醒时不打扰",
+                remindWhenInactive && quietWhenActive && quietWhenSuppressed,
+                $"未开启→提醒={remindWhenInactive}；已开启→不提醒={quietWhenActive}；不再提醒→不打扰={quietWhenSuppressed}");
+
+            // Task Scheduler 导出的 XML：启用时不出现 <Enabled>（架构默认 true），禁用时为 false
+            const string ns = "http://schemas.microsoft.com/windows/2004/02/mit/task";
+            var enabledXml = $"""
+                <Task version="1.4" xmlns="{ns}">
+                  <Settings><StartWhenAvailable>true</StartWhenAvailable></Settings>
+                  <Triggers><TimeTrigger><StartBoundary>2026-12-20T13:25:48</StartBoundary></TimeTrigger></Triggers>
+                </Task>
+                """;
+            var disabledXml = $"""
+                <Task version="1.4" xmlns="{ns}">
+                  <Settings><Enabled>false</Enabled></Settings>
+                  <Triggers><TimeTrigger><StartBoundary>2026-12-20T13:25:48</StartBoundary></TimeTrigger></Triggers>
+                </Task>
+                """;
+            var triggerDisabledXml = $"""
+                <Task version="1.4" xmlns="{ns}">
+                  <Settings><StartWhenAvailable>true</StartWhenAvailable></Settings>
+                  <Triggers><TimeTrigger><Enabled>false</Enabled></TimeTrigger></Triggers>
+                </Task>
+                """;
+            var s1 = ScheduledTaskService.ParseTaskXmlState(enabledXml);
+            var s2 = ScheduledTaskService.ParseTaskXmlState(disabledXml);
+            var s3 = ScheduledTaskService.ParseTaskXmlState(triggerDisabledXml);
+            Record("计划任务 XML 状态解析（启用 / 任务禁用 / 触发器禁用）",
+                s1 == ScheduledTaskState.Enabled && s2 == ScheduledTaskState.Disabled && s3 == ScheduledTaskState.Disabled,
+                $"启用={s1}；任务禁用={s2}；触发器禁用={s3}");
+
+            var missing = ScheduledTaskService.GetTaskState("TempFolderManager_NoSuchTask_" + Guid.NewGuid().ToString("N")[..8]);
+            Record("不存在的计划任务判定为未安装", missing == ScheduledTaskState.Missing, $"查询结果={missing}");
+
+            ConfigService.Save(new AppConfig { Presets = AppConfig.DefaultPresets(), SuppressTaskReminder = true });
+            var suppressedLoaded = ConfigService.Load().SuppressTaskReminder;
+            using (var form = new Forms.SettingsForm())
+            {
+                var cb = form.RemindTaskCheckBox;
+                var uncheckedWhenSuppressed = !cb.Checked;
+
+                cb.Checked = true; // 重新勾选 = 恢复提醒
+                var restored = !ConfigService.Load().SuppressTaskReminder;
+                var restoreMessage = form.MessageLabel.Text;
+
+                cb.Checked = false; // 取消勾选 = 再次关闭提醒
+                var suppressedAgain = ConfigService.Load().SuppressTaskReminder;
+
+                Record("设置页可恢复 / 关闭「计划任务提醒」并立即持久化",
+                    suppressedLoaded && uncheckedWhenSuppressed && restored && suppressedAgain &&
+                    restoreMessage.Contains("恢复", StringComparison.Ordinal),
+                    $"读取关闭状态={suppressedLoaded}；复选框未勾选={uncheckedWhenSuppressed}；" +
+                    $"重新勾选后配置关闭={restored}（提示：{restoreMessage}）；再次取消后配置关闭={suppressedAgain}");
+            }
+
+            // 还原配置，避免影响后续用例
+            ConfigService.Save(new AppConfig { Presets = AppConfig.DefaultPresets() });
+        }
+        catch (Exception ex)
+        {
+            Record("创建后计划任务提醒逻辑", false, ex.Message);
         }
     }
 

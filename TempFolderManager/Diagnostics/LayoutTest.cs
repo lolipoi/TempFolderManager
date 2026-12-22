@@ -114,6 +114,56 @@ internal static class LayoutTest
             failed++;
         }
 
+        // 创建后提醒对话框：应有「确认 / 不再提醒 / 取消」三个按钮，内容不超出可视区域
+        using (var dlg = new TaskReminderDialog("每小时清理任务：未安装；登录检查任务：已被禁用"))
+        {
+            // 需要真正显示一次，子控件的 Visible 才会为 true，右侧边界测量才有效
+            dlg.Show();
+            Application.DoEvents();
+            ForceLayout(dlg);
+            var texts = new[] { dlg.ConfirmButton.Text, dlg.NeverRemindButton.Text, dlg.CancelChoiceButton.Text };
+            var hasThree = texts[0] == "确认" && texts[1] == "不再提醒" && texts[2] == "取消";
+            var bottomOverflow = MaxBottom(dlg, 0) - dlg.ClientSize.Height;
+            var rightOverflow = MaxRight(dlg, 0) - dlg.ClientSize.Width;
+            Console.WriteLine($"[提醒对话框] 按钮={string.Join(" / ", texts)}；底部超出={bottomOverflow}px；右侧超出={rightOverflow}px（窗口 {dlg.ClientSize.Width}x{dlg.ClientSize.Height}）");
+            if (!hasThree)
+            {
+                Console.WriteLine("  ✗ 提醒对话框应有「确认 / 不再提醒 / 取消」三个按钮");
+                failed++;
+            }
+
+            if (bottomOverflow > 1 || rightOverflow > 1)
+            {
+                Console.WriteLine("  ✗ 提醒对话框内容超出窗口被裁切");
+                failed++;
+            }
+
+            dlg.Close();
+        }
+
+        // 三个按钮分别返回对应选择（真实显示窗口后点击）
+        foreach (var (expected, pick) in new (TaskReminderChoice Expected, Func<TaskReminderDialog, Button> Pick)[]
+                 {
+                     (TaskReminderChoice.Confirm, d => d.ConfirmButton),
+                     (TaskReminderChoice.NeverRemind, d => d.NeverRemindButton),
+                     (TaskReminderChoice.Cancel, d => d.CancelChoiceButton)
+                 })
+        {
+            using var dlg = new TaskReminderDialog("每小时清理任务：已被禁用；登录检查任务：未安装");
+            dlg.Show();
+            Application.DoEvents();
+            var button = pick(dlg);
+            var label = button.Text;
+            button.PerformClick();
+            Application.DoEvents();
+            Console.WriteLine($"[提醒对话框] 点击「{label}」→ Choice={dlg.Choice}");
+            if (dlg.Choice != expected)
+            {
+                Console.WriteLine($"  ✗ 期望 {expected}，实际 {dlg.Choice}");
+                failed++;
+            }
+        }
+
         // 管理页：列表应随窗口伸缩，不应出现横向滚动条
         var manager = new FolderManagerForm { Size = new Size(832, 630) };
         manager.CreateControl();

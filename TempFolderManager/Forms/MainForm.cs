@@ -430,7 +430,9 @@ public sealed class MainForm : Form
         c.Controls.Add(Theme.MakeLabel("安装 / 卸载", bold: true));
         c.Controls.Add(new Label
         {
-            Text = "注册位置：桌面空白处、文件夹窗口背景、文件夹本身。\n" +
+            Text = "注册位置共 4 个菜单项：\n" +
+                   "· 桌面空白处：新建临时文件夹、管理临时文件夹（2 项）\n" +
+                   "· 文件夹窗口背景：新建临时文件夹、管理临时文件夹（2 项）\n" +
                    "全部写入当前用户注册表（HKEY_CURRENT_USER），不需要管理员权限，也不会覆盖其他软件的菜单。",
             ForeColor = Theme.TextMuted,
             Font = Theme.SmallFont,
@@ -512,7 +514,11 @@ public sealed class MainForm : Form
     private static void RefreshMenuStatus(Label status)
     {
         ContextMenuService.IsInstalled(out var detail);
-        status.Text = "当前状态：" + detail;
+        var hasLegacy = ContextMenuService.HasLegacyEntry(out _);
+        status.Text = "当前状态：" + detail +
+                      (hasLegacy
+                          ? "\n检测到旧版遗留在「文件夹本身」右键中的「在此文件夹中新建临时文件夹」：点「安装右键菜单」或「卸载右键菜单」即可清除。"
+                          : string.Empty);
         status.ForeColor = detail.StartsWith("已注册", StringComparison.Ordinal) &&
                             detail.Contains("/") &&
                             !detail.Contains(" 0/", StringComparison.Ordinal)
